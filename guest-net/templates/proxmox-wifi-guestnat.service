@@ -1,0 +1,21 @@
+[Unit]
+# Routed/NAT networking for guests over the wireless uplink (T6).
+# Ordered after network-online so the bridge exists and a default route is
+# up; the masquerade rule itself matches ANY egress interface != the guest
+# bridge, so whichever uplink (Wi-Fi or Ethernet fallback) is active gets
+# NAT automatically — no re-run needed when the uplink changes.
+Description=Proxmox Wi-Fi Edition guest NAT (routed guests)
+Documentation=file:///usr/local/lib/proxmox-wifi/README-guest-net.md
+After=network-online.target proxmox-wifi-verify.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/proxmox-wifi/bin/pwe-guestnat-apply.sh start
+ExecStop=/usr/local/lib/proxmox-wifi/bin/pwe-guestnat-apply.sh stop
+ExecReload=/usr/local/lib/proxmox-wifi/bin/pwe-guestnat-apply.sh reload
+TimeoutStartSec=30
+
+[Install]
+WantedBy=multi-user.target
