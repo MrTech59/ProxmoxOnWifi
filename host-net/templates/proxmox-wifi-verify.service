@@ -1,0 +1,17 @@
+[Unit]
+Description=Proxmox Wi-Fi Edition: verify host wireless connectivity
+Documentation=man:interfaces(5)
+# PVE brings interfaces up via networking.service (ifupdown2).
+After=networking.service
+Wants=networking.service
+# Do not delay or block boot: this unit only observes and logs.
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/proxmox-wifi-firstboot
+RemainAfterExit=no
+# Never fail the boot because Wi-Fi is down.
+SuccessExitStatus=0 1 2
+
+[Install]
+WantedBy=multi-user.target
