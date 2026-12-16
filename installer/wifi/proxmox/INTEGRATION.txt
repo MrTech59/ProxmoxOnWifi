@@ -1,0 +1,91 @@
+Proxmox Wi-Fi Edition installer integration notes (PVE 9.3-1 analysis)
+=====================================================================
+
+Target installer environment
+----------------------------
+The stage is designed for the graphical installer environment
+(pve-installer.squashfs), not the initramfs. T2 confirmed the initramfs has
+no wireless kernel modules or wireless userspace; T3 must provide the wl
+driver/modules/firmware before this stage can detect BCM4360 hardware.
+
+Required userspace packages/tools in the installer environment
+--------------------------------------------------------------
+- iproute2 (already present)
+- iw and/or wireless-tools (scan fallback)
+- wpasupplicant (provides wpa_supplicant, wpa_cli, wpa_passphrase)
+- rfkill (optional but recommended)
+- dhclient (already present via isc-dhcp-client)
+- perl (already present for the GTK proxinstall frontend)
+
+Install layout
+--------------
+Copy this directory into the installer squashfs as:
+
+  /usr/share/proxmox-wifi/
+    bin/pwe-wifi-stage.sh
+    lib/pwe-wifi-common.sh
+    lib/pwe-wifi-backend.sh
+    lib/pwe-wifi-persist.sh
+    lib/pwe-wifi-ui.sh
+    templates/interfaces-wifi.tpl
+    templates/wifi.htm
+
+The backend resolves templates relative to /usr/share/proxmox-wifi, so keep
+the bin/lib/templates directory structure intact.
+
+GUI integration
+---------------
+1. Copy templates/wifi.htm to the installer HTML directory used by
+   Proxmox::UI::display_html (for the extracted PVE 9.3 ISO this is
+   /var/lib/proxmox-installer/html/wifi.htm, alongside ipconf.htm).
+2. Apply proxmox/patches/proxinstall-wifi.patch to /usr/bin/proxmox-install
+   source (/usr/bin/proxinstall in the squashfs). It adds:
+   - use Proxmox::Install::WiFi
+   - a 'wifi' step before 'ipconf'
+   - create_wifi_view(), which delegates UI to WiFi.pm and advances to the
+     normal Ethernet/ipconf page on success or Ethernet fallback.
+3. Copy proxmox/Proxmox/Install/WiFi.pm to
+   /usr/share/perl5/Proxmox/Install/WiFi.pm.
+4. For source builds, apply proxmox/patches/html-Makefile-wifi.patch so
+   wifi.htm is installed with the other common installer pages.
+
+Runtime state
+-------------
+The stage uses /run/proxmox-wifi (mode 700):
+- scan.tsv: latest scan results
+- wpa_supplicant-IFACE.conf/.pid/.log: runtime supplicant state (contains PSK)
+- psk: last successful passphrase, mode 600
+- result.env: non-secret result fields (interface, ssid, method, ip, prefix,
+  gateway, dns, verify mode)
+
+The GTK module passes the passphrase to pwe-wifi-stage.sh on stdin only; it
+does not place the PSK in process arguments or installer logs.
+
+Persistence handoff
+-------------------
+After a successful connect, run:
+
+  /usr/share/proxmox-wifi/bin/pwe-wifi-stage.sh export-config --target-root /target
+
+This writes /target/etc/network/interfaces.d/zz-proxmox-wifi (mode 600).
+T5/ISO integration must ensure this runs during extract_data after
+/etc/network/interfaces is generated, and that wpasupplicant is present in
+the target package set. The generated file uses ifupdown2 wpa-* options and
+prefers a hashed PSK via wpa_passphrase.
+
+Known limitations
+-----------------
+- WPA2-PSK is the tested/security target; open networks are possible only
+  through explicit --open / GUI checkbox.
+- Static IPv4 is supported; IPv6 static Wi-Fi configuration is not yet
+  implemented.
+- The GUI page currently uses the GTK frontend only. The Rust TUI and
+  auto-installer do not call this Perl module; separate upstream patches
+  would be required for those frontends.
+- The persistent template uses wpa-driver nl80211. If the selected wl build
+  only supports the legacy wext backend, change that one line to wext after
+  hardware testing.
+- ifupdown2 dns-nameservers support depends on the target's resolver setup;
+  DHCP DNS handling should be verified on the installed host.
+- Boot-time Wi-Fi failure can delay interface bring-up. Keep Ethernet
+  available for recovery until behavior is verified on the Mac mini.

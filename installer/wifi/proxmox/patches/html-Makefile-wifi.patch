@@ -1,0 +1,10 @@
+--- a/var/lib/proxmox-installer/html/Makefile
++++ b/var/lib/proxmox-installer/html/Makefile
+@@ -11,6 +11,7 @@
+ 	install -D -m 644 country.htm $(HTMLDIR)/country.htm
+ 	install -D -m 644 license.htm $(HTMLDIR)/license.htm
+ 	install -D -m 644 ipconf.htm $(HTMLDIR)/ipconf.htm
++	install -D -m 644 wifi.htm $(HTMLDIR)/wifi.htm
+ 	install -D -m 644 nohds.htm $(HTMLDIR)/nohds.htm
+ 	install -D -m 644 nonics.htm $(HTMLDIR)/nonics.htm
+ 	install -D -m 644 ack_template.htm $(HTMLDIR)/ack_template.htm

@@ -1,0 +1,49 @@
+--- a/usr/bin/proxinstall
++++ b/usr/bin/proxinstall
+@@ -32,6 +32,7 @@
+ 
+ use Proxmox::Install;
+ use Proxmox::Install::Config;
++use Proxmox::Install::WiFi;
+ 
+ use Proxmox::Sys;
+ use Proxmox::Sys::Block qw(get_cached_disks);
+@@ -67,6 +68,11 @@
+         function => \&create_password_view,
+     },
+     {
++        step => 'wifi',
++        html => 'wifi.htm',
++        function => \&create_wifi_view,
++    },
++    {
+         step => 'ipconf',
+         html => 'ipconf.htm',
+         function => \&create_ipconf_view,
+@@ -786,6 +792,26 @@
+ 
+     $dialog->show_all();
+     $dialog->run();
++}
++
++sub create_wifi_view {
++
++    cleanup_view();
++    Proxmox::UI::display_html('wifi.htm');
++
++    my $vbox = Proxmox::Install::WiFi::create_view($gtk_state);
++    $gtk_state->{inbox}->pack_start($vbox, 1, 1, 0);
++    $gtk_state->{inbox}->show_all();
++
++    set_next(
++        undef,
++        sub {
++            if (Proxmox::Install::WiFi::validate()) {
++                $step_number++;
++                create_ipconf_view();
++            }
++        },
++    );
+ }
+ 
+ sub create_ipconf_view {
