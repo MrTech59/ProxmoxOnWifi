@@ -1,0 +1,16 @@
+--- a/src/wl/sys/wl_linux.c
++++ b/src/wl/sys/wl_linux.c
+@@ -62,6 +62,13 @@
+ #include <asm/unaligned.h>
+ #endif
+ 
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 17, 0)
++#include <linux/timer.h>
++#define from_timer(var, timer, member) timer_container_of(var, timer, member)
++#define del_timer(timer) timer_delete(timer)
++#define del_timer_sync(timer) timer_delete_sync(timer)
++#endif
++
+ #include <proto/802.1d.h>
+ 
+ #include <epivers.h>
