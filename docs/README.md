@@ -3,6 +3,7 @@
 | Document | Contents |
 |---|---|
 | `environment.md` | Build-environment audit (host, Linux/WSL fallback, Mint status), dependency inventory, exact bootstrap/check commands, disk headroom and tool version pinning. |
+| `iso-architecture.md` | Official Proxmox VE 9.3-1 ISO verification (SHA-256/OpenPGP), BIOS/UEFI boot chain, kernel/initramfs, live installer squashfs, installer networking flow, target packaging/persistence hooks and safe Wi-Fi integration points. |
 | `git-baseline-audit.md` | Git state before/after the restart baseline, branch/history inventory, deleted-tracked-file recovery and reusable-versus-discarded artifact decisions. |
 | `wl-driver.md` | Broadcom `wl` driver facts, kernel compatibility patches, build evidence, package layout and injection steps. |
 | `compatibility-audit.md` | Proxmox VE 9.3 compatibility findings from official ISO inspection. |
