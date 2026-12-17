@@ -2,6 +2,7 @@
 
 Component tests live next to the component they exercise:
 
+- `iso/tests/test-wifi-payload.sh` — mocked T4 payload hook: install/idempotency/repair/conflict, missing cfg80211/driver fail-closed, package registration, entry-point failures.
 - `installer/wifi/tests/test-pwe-wifi-stage.sh` — mocked Wi-Fi detection, scan, WPA2 connect, failure, export.
 - `host-net/tests/test-pwe-host-net.sh` — mocked target-root persistence, roles, DHCP/static, DNS hook, firstboot/repair.
 - `guest-net/tests/test-pwe-guest-net.sh` — mocked guest bridge, nftables/iptables NAT, dnsmasq DHCP, teardown.

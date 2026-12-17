@@ -28,3 +28,21 @@ sudo ./build/bootstrap-build-env.sh
 `versions/*.tsv` is the source of truth for the verified toolchain. Each line is `package<TAB>version`; the bootstrap installs `package=version` so a clean machine reproduces the same tools. Update a lock only after running bootstrap and `check-build-env.sh` on a clean environment of that distribution.
 
 The ISO acquisition, verification, extraction-analysis and single-ISO build entry points for the pipeline milestones belong in this directory; the T1 baseline intentionally contains only environment tooling.
+
+## Wi-Fi payload build (T4)
+
+The manifest-driven live/target payload stages live in `iso/` and consume
+`drivers/wifi-driver-manifest.json`; see `docs/wifi-payload-integration.md`
+for every added file and the full verification commands. Minimal flow:
+
+```bash
+# after bootstrap/check-build-env.sh and extracting the official pool
+bash iso/build-wifi-payload.sh --iso-tree <extracted-official-iso-tree>
+sudo bash iso/inject-wifi-live.sh <extracted-pve-installer-root> /var/tmp/pwe-wifi-payload/payload
+bash iso/inject-wifi-target-pool.sh <extracted-official-iso-tree> /var/tmp/pwe-wifi-payload/payload
+bash iso/verify-wifi-payload.sh --payload /var/tmp/pwe-wifi-payload/payload \
+    --installer-root <extracted-pve-installer-root> --target-root <target-root> \
+    --initrd-root <extracted-initrd-root> --iso-tree <extracted-official-iso-tree>
+```
+
+The single hybrid BIOS+UEFI ISO repack remains the T8 milestone.

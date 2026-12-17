@@ -1,0 +1,17 @@
+--- a/usr/share/perl5/Proxmox/Install.pm
++++ b/usr/share/perl5/Proxmox/Install.pm
+@@ -1537,8 +1537,14 @@
+                 }
+                 return;
+             },
+         );
+ 
++        my $wifi_payload_hook = '/usr/share/proxmox-wifi/bin/pwe-wifi-payload-apply.sh';
++        if (-x $wifi_payload_hook) {
++            syscmd([$wifi_payload_hook, '--target-root', $targetdir]) == 0
++                || die "proxmox-wifi: target payload apply failed\n";
++        }
++
+         # nvme-cli's own NVMe host identity comes from the ISO build host if nvme-cli is in the base
+         # image, and is derived from the DMI system UUID, which many boards share as placeholder
+         if (-x "$targetdir/usr/sbin/nvme") {
