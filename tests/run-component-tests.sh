@@ -14,6 +14,7 @@ echo "ok   bash -n passed for $count shell scripts"
 
 TESTS=(
     "iso/tests/test-wifi-payload.sh"
+    "iso/tests/test-wifi-installer-inject.sh"
     "installer/wifi/tests/test-pwe-wifi-stage.sh"
     "host-net/tests/test-pwe-host-net.sh"
     "guest-net/tests/test-pwe-guest-net.sh"
@@ -24,6 +25,10 @@ for test in "${TESTS[@]}"; do
     echo "== $test =="
     bash "$ROOT_DIR/$test"
 done
+
+echo
+echo "== installer/wifi/tests/test-wifi-ui.pl =="
+perl "$ROOT_DIR/installer/wifi/tests/test-wifi-ui.pl"
 
 echo
 echo "All component test suites passed."

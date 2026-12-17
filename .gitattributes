@@ -3,6 +3,10 @@
 # acquire CRLF and fail on Linux).
 * text=auto eol=lf
 
+# Unified diffs legitimately contain context lines that are a single space;
+# do not flag them as trailing whitespace in `git diff --check`.
+*.patch -whitespace
+
 # Binary payloads: never normalize, never commit (see .gitignore).
 *.iso binary
 *.deb binary

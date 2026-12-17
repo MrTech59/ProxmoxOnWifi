@@ -16,11 +16,15 @@
     <td colspan="2" valign="top" width="400"><br><p>
     <table>
       <tbody>
-        <tr><td><b>Wi-Fi installation support</b> is experimental. Select a
-        wireless interface, scan for networks, and enter the WPA2 passphrase
-        for the network you want the Proxmox host to use for management.<br><br>
-        You can also choose <b>Use Ethernet</b> to continue with the standard
-        wired network configuration.</td></tr>
+        <tr><td><b>Wi-Fi installation support</b> configures the management
+        network over a wireless adapter. Select a wireless interface and
+        network, then press <b>Connect</b> and enter the WPA2 passphrase.<br><br>
+        After a successful connection (association, DHCP or static address,
+        and connectivity check), the management IP, gateway, DNS and interface
+        are carried into the standard network page. Press <b>Next</b> to
+        review them.<br><br>
+        You can also press <b>Use Ethernet</b> to continue with the standard
+        wired network configuration at any time.</td></tr>
       </tbody>
     </table>
   </p></td>
@@ -30,20 +34,23 @@
       <tbody>
         <tr>
           <td valign="top" width="30"><img src="plus.png"></td>
-          <td valign="top"><b>Scan Networks:</b> Detect nearby SSIDs on the
-          selected wireless interface.<br><br>
+          <td valign="top"><b>Scan and connect:</b> Detects wireless adapters,
+          scans nearby SSIDs and authenticates with WPA2-PSK.<br><br>
           </td>
         </tr>
         <tr>
           <td valign="top" width="30"><img src="plus.png"></td>
-          <td valign="top"><b>Connect:</b> Authenticate with WPA2, obtain an
-          address by DHCP or static configuration, and verify connectivity.<br><br>
+          <td valign="top"><b>Retry and recovery:</b> A failed password or
+          association shows the error; press <b>Connect</b> again to retry,
+          scan again, enter a hidden SSID, or configure a static IPv4
+          address.<br><br>
           </td>
         </tr>
         <tr>
           <td valign="top" width="30"><img src="plus.png"></td>
-          <td valign="top"><b>Ethernet fallback:</b> Continue without Wi-Fi if
-          no suitable network is available.<br><br>
+          <td valign="top"><b>Ethernet fallback:</b> Installations without a
+          wireless adapter, or with a cable connected, keep the standard
+          Proxmox network workflow.<br><br>
           </td>
         </tr>
       </tbody></table>

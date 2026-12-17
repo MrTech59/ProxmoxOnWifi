@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Standalone mocked tests for installer/wifi. No real network hardware is used.
+# Standalone mocked tests for installer/wifi backend, persistence export and
+# interactive fallback flow. No real network hardware is used.
+# shellcheck disable=SC2034 # captured outputs are asserted through eval checks
 
 set -Eeuo pipefail
 
@@ -8,7 +10,7 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/pwe-wifi-test.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
 mkdir -p "$TMP/bin" "$TMP/sys/class/net/wlan0/wireless" "$TMP/sys/class/net/wlan0/device" \
-    "$TMP/sys/class/net/eth0/device" "$TMP/state"
+    "$TMP/sys/class/net/eth0/device" "$TMP/state" "$TMP/sys-empty" "$TMP/drivers/wl"
 
 cat >"$TMP/sys/class/net/wlan0/address" <<'EOF'
 02:00:00:00:00:01
@@ -16,7 +18,6 @@ EOF
 cat >"$TMP/sys/class/net/wlan0/operstate" <<'EOF'
 down
 EOF
-mkdir -p "$TMP/drivers/wl" "$TMP/sys/class/net/wlan0/device"
 ln -s "$TMP/drivers/wl" "$TMP/sys/class/net/wlan0/device/driver"
 cat >"$TMP/sys/class/net/eth0/address" <<'EOF'
 02:00:00:00:00:02
@@ -35,11 +36,13 @@ if [[ "$cmd" == addr && "${2:-}" == flush ]]; then exit 0; fi
 if [[ "$cmd" == addr && "${2:-}" == add ]]; then exit 0; fi
 if [[ "$cmd" == route && "${2:-}" == replace ]]; then exit 0; fi
 if [[ "$cmd" == -4 && "${2:-}" == -o && "${3:-}" == addr ]]; then
+    if [[ "${FAKE_NO_IP:-0}" == 1 ]]; then exit 0; fi
     printf '2: wlan0    inet 192.168.1.50/24 brd 192.168.1.255 scope global wlan0\n'
     exit 0
 fi
 if [[ "$cmd" == -4 && "${2:-}" == route ]]; then
-    printf 'default via 192.168.1.1 dev wlan0 proto dhcp metric 100\n'
+    dev=${@: -1}
+    printf 'default via 192.168.1.1 dev %s proto dhcp metric 100\n' "$dev"
     exit 0
 fi
 exit 0
@@ -48,7 +51,14 @@ EOF
 cat >"$TMP/bin/iw" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ "${1:-}" == dev && "${2:-}" == wlan0 && "${3:-}" == scan ]]; then
+if [[ "${1:-}" == dev && "${3:-}" == scan ]]; then
+    if [[ "${FAKE_SCAN_FAIL:-0}" == 1 ]]; then
+        printf 'command failed: Device or resource busy (-16)\n' >&2
+        exit 1
+    fi
+    if [[ "${FAKE_SCAN_MODE:-normal}" == empty ]]; then
+        exit 0
+    fi
 cat <<'SCAN'
 BSS 02:11:22:33:44:55(on wlan0)
 	freq: 2412
@@ -87,14 +97,21 @@ for arg in "$@"; do
     if [[ "$prev" == -P ]]; then pidfile=$arg; fi
     prev=$arg
 done
-sleep 300 &
-echo $! >"$pidfile"
+if [[ -n "$pidfile" ]]; then printf '%s\n' "$$" >"$pidfile"; fi
 exit 0
 EOF
 
 cat >"$TMP/bin/wpa_cli" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+ctrl=''
+iface=''
+prev=''
+for arg in "$@"; do
+    if [[ "$prev" == -p ]]; then ctrl=$arg; fi
+    if [[ "$prev" == -i ]]; then iface=$arg; fi
+    prev=$arg
+done
 cmd=${@: -1}
 case "$cmd" in
     ping) printf 'PONG\n' ;;
@@ -107,11 +124,17 @@ bb:cc:dd:ee:ff:01 / 5180 / -61 / [ESS] / Guest Wi-Fi
 RESULTS
         ;;
     status)
-        if [[ "${FAKE_WPA_STATE:-COMPLETED}" == COMPLETED ]]; then
-            printf 'wpa_state=COMPLETED\nbssid=bb:cc:dd:ee:ff:00\n'
-        else
-            printf 'wpa_state=%s\n' "$FAKE_WPA_STATE"
+        state=${FAKE_WPA_STATE:-COMPLETED}
+        if [[ -n "${FAKE_WPA_BAD_PASSWORD:-}" && -n "$ctrl" && -n "$iface" ]]; then
+            conf="$(dirname "$ctrl")/wpa_supplicant-$iface.conf"
+            if grep -qF "psk=\"$FAKE_WPA_BAD_PASSWORD\"" "$conf" 2>/dev/null; then
+                state=SCANNING
+            fi
         fi
+        if [[ -n "${FAKE_WPA_STATE_FILE:-}" && -r "$FAKE_WPA_STATE_FILE" ]]; then
+            state=$(cat "$FAKE_WPA_STATE_FILE")
+        fi
+        printf 'wpa_state=%s\n' "$state"
         ;;
     *) exit 0 ;;
 esac
@@ -126,6 +149,7 @@ for arg in "$@"; do
     if [[ "$prev" == -lf ]]; then leasefile=$arg; fi
     prev=$arg
 done
+if [[ "${FAKE_DHCP_FAIL:-0}" == 1 ]]; then exit 1; fi
 if [[ -n "$leasefile" ]]; then
 cat >"$leasefile" <<'LEASE'
 lease {
@@ -139,7 +163,7 @@ EOF
 
 cat >"$TMP/bin/ping" <<'EOF'
 #!/usr/bin/env bash
-exit 0
+exit "${FAKE_PING_RC:-0}"
 EOF
 cat >"$TMP/bin/getent" <<'EOF'
 #!/usr/bin/env bash
@@ -147,6 +171,14 @@ exit 0
 EOF
 cat >"$TMP/bin/rfkill" <<'EOF'
 #!/usr/bin/env bash
+set -euo pipefail
+if [[ "${1:-}" == list ]]; then
+    if [[ "${FAKE_RFKILL_BLOCKED:-0}" == 1 ]]; then
+        printf '0: phy0: Wireless LAN\n\tSoft blocked: yes\n\tHard blocked: no\n'
+    else
+        printf '0: phy0: Wireless LAN\n\tSoft blocked: no\n\tHard blocked: no\n'
+    fi
+fi
 exit 0
 EOF
 cat >"$TMP/bin/sleep" <<'EOF'
@@ -157,7 +189,7 @@ cat >"$TMP/bin/wpa_passphrase" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 ssid=$1
-IFS= read -r psk
+IFS= read -r psk || true
 cat <<EOF2
 network={
 	ssid="$ssid"
@@ -186,9 +218,11 @@ export WIFI_SCAN_WAIT=0
 STAGE="$TEST_ROOT/bin/pwe-wifi-stage.sh"
 PASS=0
 FAIL=0
-ok() { PASS=$((PASS + 1)); printf 'ok %d - %s\n' "$PASS" "$1"; }
+ok() { PASS=$((PASS + 1)); printf 'ok   - %s\n' "$1"; }
 bad() { FAIL=$((FAIL + 1)); printf 'not ok - %s\n' "$1" >&2; }
 check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
+
+reset_state() { rm -rf "$PWE_WIFI_STATE_DIR"; }
 
 # shell syntax checks
 for f in "$TEST_ROOT"/bin/*.sh "$TEST_ROOT"/lib/*.sh; do
@@ -201,23 +235,60 @@ out=$("$STAGE" detect --format tsv)
 check 'detect finds wlan0' 'grep -q "^wlan0" <<<"$out"'
 check 'detect reports wl driver' 'grep -q "wl" <<<"$out"'
 
+set +e
+empty_detect=$(PWE_WIFI_SYS_CLASS_NET="$TMP/sys-empty" "$STAGE" detect --format tsv)
+rc_empty_detect=$?
+empty_table=$(PWE_WIFI_SYS_CLASS_NET="$TMP/sys-empty" "$STAGE" detect 2>&1)
+rc_empty_table=$?
+set -e
+check 'detect with no adapters returns empty tsv' '[[ -z "$empty_detect" && $rc_empty_detect -eq 0 ]]'
+check 'detect table with no adapters reports none' '[[ $rc_empty_table -ne 0 && "$empty_table" == *"No wireless interfaces detected."* ]]'
+
 # scan
+reset_state
 scan_out=$("$STAGE" scan --iface wlan0 --method iw --format tsv)
 check 'scan finds Test Net' 'grep -q "Test Net" <<<"$scan_out"'
 check 'scan finds Guest Wi-Fi' 'grep -q "Guest Wi-Fi" <<<"$scan_out"'
 check 'scan marks WPA2' 'grep -q "Test Net.*WPA2" <<<"$scan_out"'
 
-# DHCP connect
+set +e
+empty_scan=$(FAKE_SCAN_MODE=empty "$STAGE" scan --iface wlan0 --method iw --format tsv)
+rc_empty_scan=$?
+empty_table=$(FAKE_SCAN_MODE=empty "$STAGE" scan --iface wlan0 --method iw 2>&1)
+rc_empty_table=$?
+set -e
+check 'empty scan returns empty tsv exit 0' '[[ -z "$empty_scan" && $rc_empty_scan -eq 0 ]]'
+check 'empty scan table reports no networks' '[[ $rc_empty_table -ne 0 && "$empty_table" == *"No wireless networks found."* ]]'
+
+set +e
+scan_fail=$(FAKE_SCAN_FAIL=1 FAKE_RFKILL_BLOCKED=1 "$STAGE" scan --iface wlan0 --method iw --format tsv 2>&1)
+rc_scan_fail=$?
+set -e
+check 'scan failure exits non-zero' '[[ $rc_scan_fail -ne 0 ]]'
+check 'scan failure reports rfkill block' '[[ "$scan_fail" == *"rfkill"* ]]'
+
+# DHCP connect + handoff state
+reset_state
 printf 'correct horse battery staple\n' | "$STAGE" connect \
     --iface wlan0 --ssid 'Test Net' --psk-stdin --method dhcp \
-    --timeout 2 --verify-mode lan >/tmp/pwe-connect.out 2>/tmp/pwe-connect.err
+    --timeout 2 --verify-mode lan >"$TMP/connect.out" 2>"$TMP/connect.err"
 check 'DHCP connect succeeds' 'test -f "$PWE_WIFI_STATE_DIR/result.env"'
 check 'result has expected IP' 'grep -q "ip=192.168.1.50" "$PWE_WIFI_STATE_DIR/result.env"'
+check 'result has expected prefix' 'grep -q "prefix=24" "$PWE_WIFI_STATE_DIR/result.env"'
+check 'result has DHCP gateway' 'grep -q "gateway=192.168.1.1" "$PWE_WIFI_STATE_DIR/result.env"'
+check 'result does not contain passphrase' '! grep -q "correct horse" "$PWE_WIFI_STATE_DIR/result.env"'
 check 'PSK stored mode 600' 'test "$(stat -c %a "$PWE_WIFI_STATE_DIR/psk")" = 600'
 check 'supplicant conf contains network' 'grep -q "ssid=\"Test Net\"" "$PWE_WIFI_STATE_DIR/wpa_supplicant-wlan0.conf"'
+check 'supplicant conf enables hidden SSID scan' 'grep -q "scan_ssid=1" "$PWE_WIFI_STATE_DIR/wpa_supplicant-wlan0.conf"'
+check 'supplicant conf uses WPA2-PSK RSN' 'grep -q "key_mgmt=WPA-PSK" "$PWE_WIFI_STATE_DIR/wpa_supplicant-wlan0.conf" && grep -q "proto=RSN" "$PWE_WIFI_STATE_DIR/wpa_supplicant-wlan0.conf"'
+status_tsv=$("$STAGE" status --format tsv)
+check 'status tsv reports connected' 'grep -q "^status.connected$" <<<"$status_tsv"'
+check 'status tsv reports SSID' 'grep -q "^ssid.Test Net$" <<<"$status_tsv"'
+status_kv=$("$STAGE" status)
+check 'status key/value reports interface' 'grep -q "^interface=wlan0$" <<<"$status_kv"'
 
-# export persistent config
-"$STAGE" export-config --target-root "$TMP/target" >/tmp/pwe-export.out 2>/tmp/pwe-export.err
+# export persistent config (DHCP)
+"$STAGE" export-config --target-root "$TMP/target" >"$TMP/export.out" 2>"$TMP/export.err"
 check 'export writes interfaces.d file' 'test -f "$TMP/target/etc/network/interfaces.d/zz-proxmox-wifi"'
 check 'export uses auto stanza' 'grep -q "^auto wlan0" "$TMP/target/etc/network/interfaces.d/zz-proxmox-wifi"'
 check 'export uses DHCP stanza' 'grep -q "iface wlan0 inet dhcp" "$TMP/target/etc/network/interfaces.d/zz-proxmox-wifi"'
@@ -225,35 +296,150 @@ check 'export hashes PSK' 'grep -q "wpa-psk \"0123456789abcdef" "$TMP/target/etc
 check 'export does not contain plaintext PSK' '! grep -q "correct horse" "$TMP/target/etc/network/interfaces.d/zz-proxmox-wifi"'
 check 'export file mode 600' 'test "$(stat -c %a "$TMP/target/etc/network/interfaces.d/zz-proxmox-wifi")" = 600'
 
-# static connect
-printf 'correct horse battery staple\n' | FAKE_WPA_STATE=COMPLETED "$STAGE" connect \
+# static connect + export
+reset_state
+printf 'correct horse battery staple\n' | "$STAGE" connect \
     --iface wlan0 --ssid 'Test Net' --psk-stdin --method static \
-    --cidr 192.168.1.20/24 --gateway 192.168.1.1 --dns 192.168.1.1 \
-    --timeout 2 --verify-mode lan >/tmp/pwe-static.out 2>/tmp/pwe-static.err
+    --cidr 192.168.1.20/24 --gateway 192.168.1.1 --dns '192.168.1.1,1.1.1.1' \
+    --timeout 2 --verify-mode lan >"$TMP/static.out" 2>"$TMP/static.err"
 check 'static connect succeeds' 'grep -q "method=static" "$PWE_WIFI_STATE_DIR/result.env"'
+check 'static result has configured IP' 'grep -q "ip=192.168.1.20" "$PWE_WIFI_STATE_DIR/result.env"'
+"$STAGE" export-config --target-root "$TMP/target-static" >/dev/null 2>&1
+STATIC_CFG="$TMP/target-static/etc/network/interfaces.d/zz-proxmox-wifi"
+check 'static export has address' 'grep -q "address 192.168.1.20/24" "$STATIC_CFG"'
+check 'static export has gateway' 'grep -q "gateway 192.168.1.1" "$STATIC_CFG"'
+check 'static export has DNS servers' 'grep -q "dns-nameservers 192.168.1.1 1.1.1.1" "$STATIC_CFG"'
+check 'static export hashes PSK' 'grep -q "wpa-psk \"0123456789abcdef" "$STATIC_CFG"'
+check 'static export file mode 600' 'test "$(stat -c %a "$STATIC_CFG")" = 600'
+print_cfg=$("$STAGE" export-config --print)
+check 'export --print emits config' 'grep -q "iface wlan0 inet static" <<<"$print_cfg"'
 
-# authentication failure
+# authentication failure, stale state cleanup, retry
+reset_state
+printf 'correct horse battery staple\n' | "$STAGE" connect \
+    --iface wlan0 --ssid 'Test Net' --psk-stdin --method dhcp --timeout 1 >/dev/null 2>&1
+check 'pre-failure connection wrote result' 'test -f "$PWE_WIFI_STATE_DIR/result.env"'
 set +e
 printf 'wrong password\n' | FAKE_WPA_STATE=SCANNING "$STAGE" connect \
     --iface wlan0 --ssid 'Test Net' --psk-stdin --method dhcp \
-    --timeout 1 --verify-mode lan >/tmp/pwe-fail.out 2>/tmp/pwe-fail.err
+    --timeout 1 --verify-mode lan >"$TMP/fail.out" 2>"$TMP/fail.err"
 rc=$?
 set -e
 check 'auth failure returns 12' 'test "$rc" -eq 12'
-check 'auth failure reports wpa_state' 'grep -qi "wpa_state\|authentication" /tmp/pwe-fail.err'
+check 'auth failure reports wpa_state and passphrase hint' 'grep -qi "authentication/association\|wpa_state" "$TMP/fail.err" && grep -qi "passphrase" "$TMP/fail.err"'
+check 'failed attempt clears stale result.env' '! test -e "$PWE_WIFI_STATE_DIR/result.env"'
+check 'failed attempt clears stored passphrase' '! test -e "$PWE_WIFI_STATE_DIR/psk"'
+set +e
+"$STAGE" status >/dev/null 2>&1
+rc_status_after_fail=$?
+set -e
+check 'status fails after failed attempt' 'test "$rc_status_after_fail" -ne 0'
 
+STATE_FILE="$TMP/wpa-state"
+printf 'SCANNING\n' >"$STATE_FILE"
+set +e
+printf 'wrong password\n' | FAKE_WPA_STATE_FILE="$STATE_FILE" "$STAGE" connect \
+    --iface wlan0 --ssid 'Test Net' --psk-stdin --method dhcp --timeout 1 >/dev/null 2>"$TMP/retry1.err"
+rc_retry1=$?
+set -e
+printf 'COMPLETED\n' >"$STATE_FILE"
+printf 'correct horse battery staple\n' | FAKE_WPA_STATE_FILE="$STATE_FILE" "$STAGE" connect \
+    --iface wlan0 --ssid 'Test Net' --psk-stdin --method dhcp --timeout 1 >/dev/null 2>"$TMP/retry2.err"
+check 'first retry attempt fails with 12' 'test "$rc_retry1" -eq 12'
+check 'retry after failure succeeds' 'test -f "$PWE_WIFI_STATE_DIR/result.env" && grep -q "ip=192.168.1.50" "$PWE_WIFI_STATE_DIR/result.env"'
+
+# DHCP and connectivity verification failures
+set +e
+printf 'correct horse battery staple\n' | FAKE_DHCP_FAIL=1 FAKE_NO_IP=1 "$STAGE" connect \
+    --iface wlan0 --ssid 'Test Net' --psk-stdin --method dhcp --timeout 1 >/dev/null 2>"$TMP/dhcp-fail.err"
+rc_dhcp=$?
+printf 'correct horse battery staple\n' | FAKE_PING_RC=1 "$STAGE" connect \
+    --iface wlan0 --ssid 'Test Net' --psk-stdin --method dhcp --timeout 1 >/dev/null 2>"$TMP/ping-fail.err"
+rc_ping=$?
+set -e
+check 'DHCP failure returns 13' 'test "$rc_dhcp" -eq 13'
+check 'DHCP failure explains no IPv4 address' 'grep -qi "DHCP did not provide" "$TMP/dhcp-fail.err"'
+check 'connectivity failure returns 14' 'test "$rc_ping" -eq 14'
+check 'connectivity failure names unreachable gateway' 'grep -qi "gateway 192.168.1.1 is not reachable" "$TMP/ping-fail.err"'
+check 'failed DHCP/connectivity leaves no result' '! test -e "$PWE_WIFI_STATE_DIR/result.env"'
+
+# open network
+reset_state
+"$STAGE" connect --iface wlan0 --ssid 'Guest Wi-Fi' --open --method dhcp --timeout 2 >/dev/null 2>"$TMP/open.err"
+check 'open network connects' 'test -f "$PWE_WIFI_STATE_DIR/result.env"'
+check 'open network stores no PSK' '! test -e "$PWE_WIFI_STATE_DIR/psk"'
+"$STAGE" export-config --target-root "$TMP/target-open" >/dev/null 2>&1
+check 'open export uses key_mgmt NONE' 'grep -q "wpa-key-mgmt NONE" "$TMP/target-open/etc/network/interfaces.d/zz-proxmox-wifi"'
+
+# disconnect clears saved state
+"$STAGE" disconnect --iface wlan0 >/dev/null 2>&1
+check 'disconnect clears result.env' '! test -e "$PWE_WIFI_STATE_DIR/result.env"'
+check 'disconnect clears psk' '! test -e "$PWE_WIFI_STATE_DIR/psk"'
+
+# input validation
 set +e
 printf 'short\n' | "$STAGE" connect --iface wlan0 --ssid 'Test Net' --psk-stdin \
-    --method dhcp --timeout 1 >/tmp/pwe-psk.out 2>/tmp/pwe-psk.err
-rc=$?
+    --method dhcp --timeout 1 >/dev/null 2>"$TMP/psk.err"
+rc_short=$?
 printf 'correct horse battery staple\n' | "$STAGE" connect --iface wlan0 --ssid 'Test Net' --psk-stdin --method static \
-    --cidr 192.168.1.0/24 --timeout 1 >/tmp/pwe-cidr.out 2>/tmp/pwe-cidr.err
-rc2=$?
+    --cidr 192.168.1.0/24 --timeout 1 >/dev/null 2>"$TMP/cidr.err"
+rc_cidr=$?
+printf 'correct horse battery staple\n' | "$STAGE" connect --iface wlan0 --ssid 'Test Net' --psk-stdin --method static \
+    --cidr 192.168.1.20/24 --gateway 999.1.1.1 --timeout 1 >/dev/null 2>"$TMP/gw.err"
+rc_gw=$?
+printf 'correct horse battery staple\n' | "$STAGE" connect --iface wlan0 --ssid 'Test Net' --psk-stdin --method static \
+    --cidr 192.168.1.20/24 --gateway 192.168.1.1 --dns 'not-an-ip' --timeout 1 >/dev/null 2>"$TMP/dns.err"
+rc_dns=$?
+"$STAGE" connect --iface wlan0 --ssid 'Test Net' --method dhcp --timeout 1 >/dev/null 2>"$TMP/nopsk.err"
+rc_nopsk=$?
+"$STAGE" connect --iface wlan0 --ssid '' --psk-stdin --method dhcp --timeout 1 </dev/null >/dev/null 2>"$TMP/ssid.err"
+rc_ssid=$?
+"$STAGE" export-config --target-root "$TMP/target-noresult" >/dev/null 2>"$TMP/export-noresult.err"
+rc_export=$?
 set -e
-check 'short PSK rejected' 'test "$rc" -eq 2'
-check 'network/broadcast CIDR rejected' 'test "$rc2" -eq 2'
+check 'short PSK rejected with 2' 'test "$rc_short" -eq 2 && grep -qi "8-63" "$TMP/psk.err"'
+check 'network CIDR rejected with 2' 'test "$rc_cidr" -eq 2 && grep -qi "CIDR" "$TMP/cidr.err"'
+check 'invalid gateway rejected with 2' 'test "$rc_gw" -eq 2 && grep -qi "gateway" "$TMP/gw.err"'
+check 'invalid DNS rejected with 2' 'test "$rc_dns" -eq 2 && grep -qi "DNS" "$TMP/dns.err"'
+check 'missing passphrase rejected with 2' 'test "$rc_nopsk" -eq 2 && grep -qi "psk-stdin\|psk-file" "$TMP/nopsk.err"'
+check 'empty SSID rejected with 2' 'test "$rc_ssid" -eq 2 && grep -qi "SSID" "$TMP/ssid.err"'
+check 'export without result fails' 'test "$rc_export" -ne 0'
 
-"$STAGE" disconnect --iface wlan0 >/dev/null 2>&1 || true
+# interactive UI adapter: Ethernet fallback, no adapter, retry
+reset_state
+set +e
+out=$("$STAGE" run --ethernet 2>&1)
+rc_run_eth=$?
+set -e
+check 'run --ethernet returns fallback code 10' 'test "$rc_run_eth" -eq 10 && [[ "$out" == *"Ethernet selected"* ]]'
+
+set +e
+out=$(printf 'y\n' | PWE_WIFI_SYS_CLASS_NET="$TMP/sys-empty" "$STAGE" run 2>&1)
+rc_run_noadapter=$?
+set -e
+check 'run with no adapter offers Ethernet fallback' 'test "$rc_run_noadapter" -eq 10 && [[ "$out" == *"No wireless interfaces were detected"* ]]'
+
+set +e
+out=$(printf 'ethernet\n' | "$STAGE" run --scan-method iw 2>&1)
+rc_run_menu_eth=$?
+set -e
+check 'run menu Ethernet choice returns 10' 'test "$rc_run_menu_eth" -eq 10'
+
+set +e
+out=$(printf '%s\n' list 1 badpass123 badpass123 dhcp retry 'correct horse battery staple' 'correct horse battery staple' \
+    | FAKE_WPA_BAD_PASSWORD=badpass123 "$STAGE" run --scan-method iw 2>&1)
+rc_run_retry=$?
+set -e
+check 'interactive run retries failed WPA2 password and succeeds' 'test "$rc_run_retry" -eq 0 && [[ "$out" == *"Connection failed"* && "$out" == *"Connected to Test Net on wlan0"* ]]'
+check 'interactive retry leaves connected state' 'test -f "$PWE_WIFI_STATE_DIR/result.env"'
+
+reset_state
+set +e
+out=$(printf '%s\n' list 1 badpass123 badpass123 dhcp y \
+    | FAKE_WPA_STATE=SCANNING "$STAGE" run --scan-method iw --max-retries 1 2>&1)
+rc_run_max=$?
+set -e
+check 'interactive run max retries offers Ethernet fallback' 'test "$rc_run_max" -eq 10 && [[ "$out" == *"Maximum Wi-Fi attempts reached"* ]]'
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 ((FAIL == 0))

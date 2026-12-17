@@ -11,12 +11,14 @@ Wi-Fi payload stages consumed by T8.
 | `lib/wifi-payload-common.sh` | Manifest loading/validation, pinned file checks, root-safe symlink resolution, canonical blacklist/modules-load content and regulatory pins |
 | `build-wifi-payload.sh` | Build a deterministic payload from `drivers/wifi-driver-manifest.json`: kernel-config check, pinned `wl.ko`/local `.deb` (reuse or rebuild via `drivers/broadcom-wl/build-wl.sh`), seven pinned target packages, live files, hook + generated env, `Packages.stanzas`, checksums |
 | `inject-wl-installer.sh` | Low-level `wl.ko` + blacklist + `depmod` injection into an extracted `pve-installer.squashfs` tree (T3 helper, called by `inject-wifi-live.sh`) |
-| `inject-wifi-live.sh` | Apply the full payload to an extracted `pve-installer.squashfs` tree: `wl.ko`, tools, libraries, wireless-regdb files/symlinks, hook + env, minimal `Install.pm` hook patch, then verify |
+| `inject-wifi-live.sh` | Apply the full payload to an extracted `pve-installer.squashfs` tree: `wl.ko`, tools, libraries, wireless-regdb files/symlinks, hook + env, minimal `Install.pm` hook patch, T5 Wi-Fi installer stage (via `inject-wifi-installer.sh`), then verify |
+| `inject-wifi-installer.sh` | Inject the T5 graphical Wi-Fi stage into an extracted `pve-installer.squashfs` tree: stage CLI/libs/templates, `WiFi.pm`, `wifi.htm`, conditional `proxinstall` `wifi` step patch; fail-closed and idempotent (requires T4 live tools/`wl.ko`) |
 | `inject-wifi-target-pool.sh` | Copy the seven `.deb`s into `<iso-tree>/proxmox/packages` and update `Packages` atomically/idempotently |
 | `payload/pwe-wifi-payload-apply.sh` | Installed-system hook (runs from `Proxmox::Install::extract_data()` via the patch, or manually): installs/repairs/preserves target `wl.ko`, modprobe blacklist, `modules-load.d` autoload, regulatory links, tools/libs, depmod metadata; checks package registration; never touches network config |
 | `patches/install-pm-wifi-payload-hook.patch` | Minimal `Proxmox/Install.pm` diff invoking the hook after package configuration |
 | `verify-wifi-payload.sh` | Independent pass/fail verifier for payload, installer root, merged live root, installed target root, initrd policy and ISO package pool; exits non-zero on any FAIL |
 | `tests/test-wifi-payload.sh` | Component tests for the hook and fail-closed entry points (no root/hardware/network required) |
+| `tests/test-wifi-installer-inject.sh` | Component tests for `inject-wifi-installer.sh`: fixture injection, patch markers, idempotency, conflict/partial-patch fail-closed paths |
 
 ## Exact commands (run in WSL Debian 13.5)
 
@@ -76,6 +78,7 @@ Live overlay (`pve-installer.squashfs`):
 - `wpa_supplicant`, `wpa_cli`, `wpa_action`, `wpa_passphrase`, `iw`, `rfkill`; `libnl-3`, `libnl-genl-3`, `libnl-route-3`, `libpcsclite`, `libpcsclite_real`; optional `/etc/libnl-3/{classid,pktloc}`.
 - `usr/lib/firmware/regulatory.db{,.p7s}-debian` plus relative `regulatory.db*` symlinks (no external driver firmware; `wl.ko` embeds it).
 - `usr/share/proxmox-wifi/bin/pwe-wifi-payload-apply.sh`, generated `usr/share/proxmox-wifi/share/pwe-wifi-payload.env`, and the `Install.pm` hook patch.
+- T5 Wi-Fi installer stage (added by the same `inject-wifi-live.sh` call): `/usr/share/proxmox-wifi/{bin/pwe-wifi-stage.sh,lib/*.sh,templates/interfaces-wifi.tpl}`, `/usr/share/perl5/Proxmox/Install/WiFi.pm`, `/var/lib/proxmox-installer/html/wifi.htm`, and the conditional `wifi` step patch in `/usr/bin/proxinstall`.
 
 Initramfs: intentionally unchanged (`deployment.initramfs.required=false`);
 verification fails on a partial wireless injection and accepts the untouched
@@ -93,8 +96,9 @@ intentionally left unchanged because the installer does not use it.
 
 - Build fails on missing manifest/schema fields, kernel headers/config mismatch, absent driver artifacts when `--no-driver-build` is set, SHA-256/size mismatch on any `.deb`, wrong package control fields, missing/tampered regulatory files, or a non-https package URL. Re-running reuses verified caches and produces identical payload contents (35 staged files verified identical across runs).
 - Live injection fails on wrong kernel module tree/missing `cfg80211.ko`, conflicting existing file/symlink, failed/mangled `Install.pm` patch, and runs verification before returning success. Re-running leaves identical files untouched and detects the existing patch marker.
+- Stage injection (`inject-wifi-installer.sh`) fails closed on missing T4 tools/`wl.ko`, conflicting destination files, modified/partially patched/unsupported `proxinstall`, or a failed patch dry-run; it verifies file hashes/modes, `bash -n`, and exact `proxinstall` markers, and is idempotent on identical inputs.
 - Target pool injection fails on conflicting `.deb` content or conflicting `Packages` stanza (same package, different version/SHA256); re-running is a no-op.
 - Target hook fails on missing kernel tree/`cfg80211.ko`, missing or mismatched `wl.ko`, conflicting blacklist/autoload/regulatory content, missing payload files, missing required package registrations (unless `--allow-missing-packages`), or failed depmod/modprobe metadata; it never overwrites unexpected content and never edits `/etc/network/interfaces*` or `/etc/resolv.conf`.
 - Verification prints `ok`/`FAIL` lines per environment and exits non-zero if any check fails.
 
-See `docs/wifi-payload-integration.md` for the full modification list, hook semantics, verification evidence and gaps, and `docs/wifi-driver.md` §7 for the T3 manifest rules. Hybrid BIOS+UEFI repacking and the single-ISO build entry point belong to T8; no prebuilt ISO or proprietary driver binary is tracked in this repository.
+See `docs/wifi-payload-integration.md` for the T4 modification list, hook semantics, verification evidence and gaps, `docs/wifi-installer.md` for the T5 installer stage flow/injection/tests, and `docs/wifi-driver.md` §7 for the T3 manifest rules. Hybrid BIOS+UEFI repacking and the single-ISO build entry point belong to T8; no prebuilt ISO or proprietary driver binary is tracked in this repository.

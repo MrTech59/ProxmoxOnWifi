@@ -11,6 +11,8 @@
 #   - the target-apply hook (/usr/share/proxmox-wifi/bin) + generated env
 #   - the minimal Install.pm hook that calls pwe-wifi-payload-apply.sh after
 #     package configuration in Proxmox::Install::extract_data()
+#   - the T5 Wi-Fi installer stage (WiFi.pm, wifi.htm, pwe-wifi-stage.sh and
+#     the conditional proxinstall 'wifi' step) via inject-wifi-installer.sh
 #
 # The initramfs is intentionally not modified: wl is loaded after
 # switch_root from this overlay (manifest deployment.initramfs.required=false).
@@ -135,12 +137,17 @@ else
     grep -qF "$HOOK_MARKER" "$INSTALL_PM" || pwe_die "Install.pm hook patch did not install the expected invocation"
 fi
 
-# --- 4. Fail-closed verification of the injected installer tree -------------
+# --- 4. Wi-Fi configuration stage (T5) --------------------------------------
+bash "$SCRIPT_DIR/inject-wifi-installer.sh" "$ROOT" \
+    || pwe_die "failed to inject the Wi-Fi installer stage"
+
+# --- 5. Fail-closed verification of the injected installer tree -------------
 bash "$SCRIPT_DIR/verify-wifi-payload.sh" --manifest "$MANIFEST" --payload "$PAYLOAD" --installer-root "$ROOT" \
     || pwe_die "verification of injected installer tree failed"
 
-echo "Injected T4 Wi-Fi payload into $ROOT"
+echo "Injected T4 Wi-Fi payload and T5 installer stage into $ROOT"
 echo "  kernel: $KVER"
 echo "  live files: $(wc -l <"$PAYLOAD/payload-files.tsv") payload entries"
 echo "  Install.pm hook: installed"
+echo "  Wi-Fi installer stage: installed (conditional wifi step before ipconf)"
 echo "  initramfs: unchanged (wl loads from pve-installer overlay after switch_root)"

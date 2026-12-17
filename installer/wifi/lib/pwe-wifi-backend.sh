@@ -27,6 +27,7 @@ wifi_sleep() {
 }
 
 wifi_set_error() {
+    # shellcheck disable=SC2034 # consumed by pwe-wifi-ui.sh callers
     WIFI_LAST_ERROR=$1
     wifi_warn "$1"
 }
@@ -263,6 +264,12 @@ wifi_scan_wpa() {
     rm -f "$outfile.raw"
 }
 
+wifi_radio_blocked() {
+    local rfkill_bin=${WIFI_RF_KILL:-rfkill}
+    [ -x "$rfkill_bin" ] || wifi_have "$rfkill_bin" || return 1
+    "$rfkill_bin" list wifi 2>/dev/null | grep -q 'Soft blocked: yes'
+}
+
 wifi_scan() {
     local iface=$1 method=${2:-auto}
     wifi_init_state
@@ -299,7 +306,13 @@ wifi_scan() {
         : >"$WIFI_SCAN_FILE"
     done
 
-    ((rc == 0)) || wifi_set_error "wireless scan failed on $iface"
+    if ((rc != 0)); then
+        if wifi_radio_blocked; then
+            wifi_set_error "wireless scan failed on $iface (wireless radio is blocked by rfkill; run 'rfkill unblock wifi')"
+        else
+            wifi_set_error "wireless scan failed on $iface"
+        fi
+    fi
     return $rc
 }
 
@@ -310,8 +323,8 @@ wifi_print_scan() {
         return 1
     }
     printf '%-4s %-32s %-12s %-10s %s\n' '#' SSID SECURITY SIGNAL FREQ
-    local i=1 line ssid security signal freq bssid
-    while IFS=$'\t' read -r ssid security signal freq bssid; do
+    local i=1 ssid security signal freq
+    while IFS=$'\t' read -r ssid security signal freq _; do
         [[ -n "$ssid" ]] || ssid='<hidden>'
         printf '%-4s %-32s %-12s %-10s %s\n' "$i" \
             "$(wifi_sanitize_display "$ssid")" "$security" "${signal:-?}" "${freq:-?}"
@@ -374,14 +387,16 @@ wifi_configure_dhcp() {
     "$WIFI_DHCLIENT" -1 -v -timeout "$timeout" -pf "$pidfile" -lf "$leasefile" "$iface" >/dev/null 2>&1 || true
 
     local i ip
-    for i in $(seq 1 "$((timeout * 2))"); do
+    # dhclient -1 already waited up to $timeout seconds; allow a short window
+    # for the interface address to settle, then report a clear DHCP failure.
+    for i in $(seq 1 10); do
         ip=$(wifi_first_ipv4 "$iface")
         [[ -n "$ip" ]] && break
         wifi_sleep 0.5
     done
     ip=$(wifi_first_ipv4 "$iface")
     if [[ -z "$ip" ]]; then
-        wifi_set_error "DHCP did not provide an IPv4 address on $iface"
+        wifi_set_error "DHCP did not provide an IPv4 address on $iface within ${timeout}s"
         return 13
     fi
 
@@ -483,6 +498,11 @@ wifi_connect() {
     local iface=$1 ssid=$2 psk=$3 method=$4 cidr=$5 gateway=$6 dns=$7
     local timeout=${8:-20} verify_mode=${9:-lan} verify_host=${10:-} allow_open=${11:-0}
 
+    # A new connection attempt invalidates any earlier success result. This
+    # keeps stale credentials/state from being persisted if the attempt fails.
+    wifi_init_state
+    rm -f "$(wifi_state_dir)/result.env" "$(wifi_state_dir)/psk"
+
     wifi_validate_iface "$iface" || {
         wifi_set_error "invalid or missing wireless interface '$iface'"
         return 11
@@ -549,12 +569,12 @@ wifi_connect() {
     if [[ "$state" != COMPLETED ]]; then
         local logfile
         logfile=$(wifi_wpa_conf "$iface").log
-        wifi_set_error "authentication/association failed for SSID '$ssid' on $iface (last wpa_state=${state:-unknown}); see $logfile"
+        wifi_set_error "authentication/association failed for SSID '$ssid' on $iface (last wpa_state=${state:-unknown}); check the WPA2 passphrase, SSID and signal; see $logfile"
         wifi_stop_supplicant "$iface" || true
         return 12
     fi
 
-    WIFI_RESULT_IP= WIFI_RESULT_PREFIX= WIFI_RESULT_GATEWAY= WIFI_RESULT_DNS=
+    WIFI_RESULT_IP='' WIFI_RESULT_PREFIX='' WIFI_RESULT_GATEWAY='' WIFI_RESULT_DNS=''
     if [[ "$method" == dhcp ]]; then
         wifi_configure_dhcp "$iface" "$timeout" || {
             local rc=$?
@@ -569,10 +589,11 @@ wifi_connect() {
         }
     fi
 
-    if ! wifi_verify_connectivity "$iface" "$method" "$verify_mode" "$verify_host" "$timeout"; then
-        local rc=$?
+    local verify_rc=0
+    wifi_verify_connectivity "$iface" "$method" "$verify_mode" "$verify_host" "$timeout" || verify_rc=$?
+    if ((verify_rc != 0)); then
         wifi_stop_supplicant "$iface" || true
-        return $rc
+        return "$verify_rc"
     fi
 
     if [[ -n "$psk" ]]; then
@@ -601,4 +622,7 @@ wifi_disconnect() {
         "$WIFI_DHCLIENT" -r "$iface" >/dev/null 2>&1 || true
         "$WIFI_IP" addr flush dev "$iface" >/dev/null 2>&1 || true
     fi
+    # Disconnecting always clears the saved result and passphrase so a later
+    # Ethernet fallback or failed retry can never persist stale Wi-Fi state.
+    rm -f "$(wifi_state_dir)/result.env" "$(wifi_state_dir)/psk"
 }

@@ -8,24 +8,33 @@
  
  use Proxmox::Sys;
  use Proxmox::Sys::Block qw(get_cached_disks);
-@@ -67,6 +68,11 @@
-         function => \&create_password_view,
+@@ -84,6 +85,22 @@
      },
-     {
-+        step => 'wifi',
-+        html => 'wifi.htm',
-+        function => \&create_wifi_view,
-+    },
-+    {
-         step => 'ipconf',
-         html => 'ipconf.htm',
-         function => \&create_ipconf_view,
-@@ -786,6 +792,26 @@
+ );
  
-     $dialog->show_all();
-     $dialog->run();
++# only show the Wi-Fi configuration stage on systems with a wireless interface,
++# Ethernet-only installations keep the standard installer workflow
++if (grep { -d $_ || -e $_ } glob('/sys/class/net/*/wireless'), glob('/sys/class/net/*/phy80211')) {
++    my ($ipconf_idx) = grep { $steps[$_]->{step} eq 'ipconf' } 0 .. $#steps;
++    splice(
++        @steps,
++        $ipconf_idx,
++        0,
++        {
++            step => 'wifi',
++            html => 'wifi.htm',
++            function => \&create_wifi_view,
++        },
++    ) if defined($ipconf_idx);
 +}
 +
+ # GUI global variables
+ my $gtk_state = {
+     network_bonding_enabled => 0,
+@@ -788,6 +805,26 @@
+     $dialog->run();
+ }
+ 
 +sub create_wifi_view {
 +
 +    cleanup_view();
@@ -40,10 +49,21 @@
 +        sub {
 +            if (Proxmox::Install::WiFi::validate()) {
 +                $step_number++;
-+                create_ipconf_view();
++                $steps[$step_number]->{function}->();
 +            }
 +        },
 +    );
- }
- 
++}
++
  sub create_ipconf_view {
+ 
+     cleanup_view();
+@@ -1398,7 +1435,7 @@
+             Proxmox::Install::Config::set_mailto($t3);
+ 
+             $step_number++;
+-            create_ipconf_view();
++            $steps[$step_number]->{function}->();
+         },
+     );
+ 

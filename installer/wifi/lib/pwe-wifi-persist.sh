@@ -90,6 +90,7 @@ wifi_export_target_config() {
         return 2
     }
 
+    local status='' interface='' ssid='' method='' ip='' prefix='' gateway='' dns=''
     wifi_load_result || return $?
 
     local psk='' psk_hash=''

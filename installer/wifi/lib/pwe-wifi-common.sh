@@ -22,9 +22,11 @@ wifi_warn() {
     printf '[proxmox-wifi] warning: %s\n' "$*" >&2
 }
 
+# Print an error. Callers return the documented command exit code explicitly;
+# returning 0 here keeps `set -e` from aborting before that explicit return.
 wifi_die() {
     printf '[proxmox-wifi] error: %s\n' "$*" >&2
-    return 1
+    return 0
 }
 
 wifi_have() {
@@ -99,7 +101,7 @@ wifi_ipv4_to_int() {
 }
 
 wifi_validate_cidr() {
-    local cidr=$1 ip prefix host_bits
+    local cidr=$1 ip prefix
     [[ "$cidr" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/([0-9]|[12][0-9]|3[0-2])$ ]] || return 1
     ip=${cidr%/*}
     prefix=${cidr#*/}
@@ -115,7 +117,7 @@ wifi_validate_cidr() {
 }
 
 wifi_validate_hostname() {
-    local host=$1 label
+    local host=$1
     [[ "$host" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$ ]]
 }
 
@@ -195,7 +197,7 @@ wifi_choose_interface() {
         printf '%s\n' "${WIFI_IFACES[0]}"
         return 0
     fi
-    printf '%s\n' "${WIFI_IFACES[@]}" | sort
+    wifi_die "multiple wireless interfaces detected (${WIFI_IFACES[*]}); specify --iface"
     return 2
 }
 
@@ -214,14 +216,18 @@ wifi_print_interfaces() {
 }
 
 wifi_unblock_radio() {
-    if wifi_have rfkill; then
-        "$WIFI_RF_KILL" unblock wifi >/dev/null 2>&1 || "$WIFI_RF_KILL" unblock all >/dev/null 2>&1 || true
+    local rfkill_bin=${WIFI_RF_KILL:-rfkill}
+    if [ -x "$rfkill_bin" ] || wifi_have "$rfkill_bin"; then
+        "$rfkill_bin" unblock wifi >/dev/null 2>&1 || "$rfkill_bin" unblock all >/dev/null 2>&1 || true
     fi
 }
 
 wifi_set_iface_up() {
     local iface=$1
-    "$WIFI_IP" link set dev "$iface" up >/dev/null 2>&1 || wifi_die "failed to bring up $iface"
+    "$WIFI_IP" link set dev "$iface" up >/dev/null 2>&1 || {
+        wifi_die "failed to bring up $iface"
+        return 10
+    }
 }
 
 wifi_first_ipv4() {

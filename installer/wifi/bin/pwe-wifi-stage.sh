@@ -25,7 +25,7 @@ Commands:
   detect                          List detected wireless interfaces.
   scan [--iface IF] [--method M]  Scan for SSIDs (auto|iw|iwlist|wpa).
   connect                         Connect using WPA2 credentials from stdin/file.
-  status                          Show the last successful connection result.
+  status [--format kv|tsv]        Show the last successful connection result.
   disconnect [--iface IF]          Stop Wi-Fi and release its DHCP lease.
   export-config                   Write persistent ifupdown2 configuration.
   run                             Launch the interactive installer stage.
@@ -169,7 +169,20 @@ cmd_connect() {
 }
 
 cmd_status() {
+    local format=kv
+    while (($#)); do
+        case "$1" in
+            --format) format=$2; shift 2 ;;
+            *) wifi_die "unknown status option '$1'"; return 2 ;;
+        esac
+    done
+    [[ "$format" == kv || "$format" == tsv ]] || {
+        wifi_die "unknown status format '$format'"
+        return 2
+    }
+
     local result
+    local status='' interface='' ssid='' method='' ip='' prefix='' gateway='' dns='' verify=''
     result=$(wifi_state_dir)/result.env
     [[ -r "$result" ]] || {
         wifi_die "no Wi-Fi connection result found"
@@ -177,8 +190,17 @@ cmd_status() {
     }
     # shellcheck disable=SC1090
     source "$result"
-    printf 'interface=%s\nssid=%s\nmethod=%s\nip=%s\nprefix=%s\ngateway=%s\ndns=%s\nverify=%s\n' \
-        "$interface" "$ssid" "$method" "$ip" "$prefix" "$gateway" "$dns" "$verify"
+    [[ "${status:-}" == connected ]] || {
+        wifi_die "last Wi-Fi result is not a successful connection"
+        return 1
+    }
+    if [[ "$format" == tsv ]]; then
+        printf 'status\tconnected\ninterface\t%s\nssid\t%s\nmethod\t%s\nip\t%s\nprefix\t%s\ngateway\t%s\ndns\t%s\nverify\t%s\n' \
+            "$interface" "$ssid" "$method" "$ip" "$prefix" "$gateway" "$dns" "$verify"
+    else
+        printf 'status=connected\ninterface=%s\nssid=%s\nmethod=%s\nip=%s\nprefix=%s\ngateway=%s\ndns=%s\nverify=%s\n' \
+            "$interface" "$ssid" "$method" "$ip" "$prefix" "$gateway" "$dns" "$verify"
+    fi
 }
 
 cmd_disconnect() {
