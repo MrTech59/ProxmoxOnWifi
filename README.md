@@ -55,20 +55,25 @@ No specific driver packaging method or installer patch is considered final until
 
 ## Repository layout
 
-The repository will grow as the implementation is validated. The planned structure is:
-
 ```text
 .
-├── build/          # ISO acquisition, verification, and build tooling
-├── drivers/        # Driver integration research and packaging
-├── installer/      # Installer detection and Wi-Fi workflow
-├── patches/        # Reviewed patches against upstream components
-├── scripts/        # Hardware audit and maintenance utilities
-├── tests/          # Automated and hardware test procedures
-├── docs/           # Design notes, compatibility, and troubleshooting
-└── .github/
-    └── workflows/ # Continuous integration
+├── build/          # Toolchain bootstrap/check, pinned versions, ISO build pipeline
+├── drivers/        # Broadcom wl build/packaging scripts and kernel patches
+├── installer/      # Wi-Fi installer stage, Proxmox frontend patches
+├── host-net/       # Persistent host wireless configuration and boot recovery
+├── guest-net/      # Routed/NAT networking for VMs and containers
+├── iso/            # Payload injection and ISO repackaging helpers (ignored outputs)
+├── scripts/        # Read-only Mac mini hardware audit
+├── tests/          # Component test runner; integration/hardware tests as added
+└── docs/           # Environment, git audit, design/research notes, risk register
 ```
+
+Conventions:
+
+- Component directories are self-contained: `bin/`, `lib/`, `templates/`, `patches/` and `tests/` stay next to the component they belong to.
+- Large payloads and build outputs never enter Git: `*.iso`, `*.deb`, `*.ko`, extracted ISO trees, logs and scratch directories are ignored. Keep ISO work outside the checkout or in ignored paths.
+- Shell scripts and templates are normalized to LF via `.gitattributes`; executable helpers carry `+x` in Git.
+- Documentation for each area is linked from `docs/README.md`; environment and baseline details are in `docs/environment.md` and `docs/git-baseline-audit.md`.
 
 ## Safety and data
 
@@ -77,9 +82,27 @@ The repository will grow as the implementation is validated. The planned structu
 - Keep a known-good official Proxmox VE installer available for recovery.
 - Never publish Wi-Fi passwords, private keys, tokens, or other credentials in this repository or in build logs.
 
-## Building
+## Build environment
 
-Build instructions will be added after the official ISO, build dependencies, and driver integration method have been verified. Until then, there is no supported release build procedure.
+The toolchain is pinned per distribution in `build/versions/` and validated by an idempotent checker:
+
+```bash
+# On Debian 13 (trixie) — verified in WSL2; see docs/environment.md
+sudo ./build/bootstrap-build-env.sh
+./build/check-build-env.sh
+
+# Linux Mint 22.x / Ubuntu 24.04 (noble) uses the ubuntu-24.04 lock
+# Run the same two commands on the Mint desktop to verify that host.
+
+# Run the component test suites (mocked, no hardware required)
+bash tests/run-component-tests.sh
+```
+
+`docs/environment.md` records the audited host/WSL facts, installed and missing dependencies, exact install commands and verification output. The Linux Mint 22.3 desktop was not reachable from the T1 session; that limitation and the exact commands to close it out are documented there.
+
+There is no supported release ISO build yet. The official ISO investigation, driver/firmware integration, installer stage, persistence and guest networking components are present in this baseline, while the single-ISO build entry point is added by the ISO build milestone.
+
+Driver licensing: Broadcom `wl` is proprietary. Do not commit compiled `wl.ko`/`.deb` binaries or publish an ISO containing them without legal review; see `docs/risk-register.md`.
 
 ## Contributing and issue reports
 

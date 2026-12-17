@@ -112,7 +112,7 @@ the mgmt interface do not touch the Wi-Fi stanza/drop-in.
 
 Caveat inherited from T3: a **kernel update** orphans the out-of-tree
 `wl.ko`; rebuild/reinstall `pve-broadcom-sta-wl` for the new kernel
-(`driver/broadcom-wl/build-wl.sh`).
+(`drivers/broadcom-wl/build-wl.sh`).
 
 ## Installer integration (T7)
 

@@ -1,0 +1,27 @@
+# Proxmox VE ISO payloads, extracted trees and repacked images
+*.iso
+*.iso.sha256
+*.iso.sha512
+*.iso.md5
+*.manifest.json
+*.manifest.txt
+proxmox-iso/
+iso-work/
+work/
+out/
+dist/
+artifacts/
+
+# Local build / packaging outputs
+*.deb
+*.ko
+*.o
+*.module
+*.qcow2
+*.log
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Local agent worktrees
+.helix-worktrees/

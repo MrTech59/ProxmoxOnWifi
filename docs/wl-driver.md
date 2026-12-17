@@ -42,7 +42,7 @@ kernel shipped in the PVE 9.3-1 ISO (`7.0.14-30-pve`) and is packaged as a
 Upstream broadcom-sta 6.30.223.271 does **not** compile on kernel ≥ 6.17.
 Changes landed in 6.17 (timer API rename + cfg80211 `radio_idx`) plus
 kbuild dropping `EXTRA_CFLAGS`/`EXTRA_LDFLAGS`. Three patches applied
-(see `driver/broadcom-wl/patches/`):
+(see `drivers/broadcom-wl/patches/`):
 
 1. `0001` — Makefile: `EXTRA_CFLAGS`→`ccflags-y`, link prebuilt
    `lib/wlc_hybrid.o_amd64` via `wl-objs` (renamed `wlc_hybrid_shipped.o`),
@@ -120,7 +120,7 @@ depmod writes via rename).
   `ip link` on the Mac mini (expect `wlx<mac>` interface per
   `BRCM_WLAN_IFNAME=wlan%d`… actually wl names interfaces `wlx*` by
   default; previous session saw `wlan0` — naming depends on udev/ifrename,
-  flag for T4/T5).
+  flag for the installer/persistence components).
 - Kernel updates on the installed host will orphan `wl.ko`; the build
   script makes rebuilds reproducible but it is manual.
 - `wl` is proprietary (Broadcom); redistribution terms should be

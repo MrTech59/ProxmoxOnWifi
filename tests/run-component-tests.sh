@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Run all component test suites for Proxmox Wi-Fi Edition.
+set -Eeuo pipefail
+
+ROOT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+
+echo "== Shell syntax checks (bash -n) =="
+count=0
+while IFS= read -r -d '' file; do
+    bash -n "$file"
+    count=$((count + 1))
+done < <(find "$ROOT_DIR" -path "$ROOT_DIR/.git" -prune -o -type f -name '*.sh' -print0 | sort -z)
+echo "ok   bash -n passed for $count shell scripts"
+
+TESTS=(
+    "installer/wifi/tests/test-pwe-wifi-stage.sh"
+    "host-net/tests/test-pwe-host-net.sh"
+    "guest-net/tests/test-pwe-guest-net.sh"
+)
+
+for test in "${TESTS[@]}"; do
+    echo
+    echo "== $test =="
+    bash "$ROOT_DIR/$test"
+done
+
+echo
+echo "All component test suites passed."

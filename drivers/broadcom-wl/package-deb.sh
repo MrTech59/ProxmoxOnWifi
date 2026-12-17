@@ -47,7 +47,7 @@ Depends: proxmox-kernel-$KREL (= $KREL)
 Description: Prebuilt Broadcom wl (STA) driver for Proxmox kernel $KVER
  Patched broadcom-sta 6.30.223.271 built out-of-tree against
  proxmox-headers-$KREL-pve. Provides wl.ko for Broadcom BCM4360
- (Macmini7,1) and compatible chips. See driver/broadcom-wl/ for
+ (Macmini7,1) and compatible chips. See drivers/broadcom-wl/ for
  build patches.
 EOF
 
@@ -71,7 +71,7 @@ cat > "$ROOT/usr/share/doc/$PKG/changelog" <<EOF
 $PKG $VER
   * Prebuilt wl.ko for proxmox kernel $KVER
   * Source: broadcom-sta-dkms 6.30.223.271-26 (Debian trixie non-free)
-  * Kernel >= 6.17 API patches applied (see driver/broadcom-wl/patches/)
+  * Kernel >= 6.17 API patches applied (see drivers/broadcom-wl/patches/)
 EOF
 printf 'Broadcom STA driver is proprietary; source from Debian broadcom-sta-dkms.\nwl.ko binary built locally. Firmware embedded in driver; NVRAM from device.\n' \
   > "$ROOT/usr/share/doc/$PKG/copyright"

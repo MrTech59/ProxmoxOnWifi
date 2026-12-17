@@ -1,3 +1,9 @@
-*.sh text eol=lf
+# Normalize text files to LF on every platform (Windows checkouts use
+# core.autocrlf=true; without this, shell scripts, patches and templates
+# acquire CRLF and fail on Linux).
+* text=auto eol=lf
 
-host-net/** text eol=lf
+# Binary payloads: never normalize, never commit (see .gitignore).
+*.iso binary
+*.deb binary
+*.ko binary
