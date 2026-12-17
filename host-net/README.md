@@ -31,7 +31,10 @@ Live injection: `iso/inject-hostnet-live.sh <installer-root>`, called by
 target hook is not patched again: `iso/payload/pwe-wifi-payload-apply.sh`
 (the T4 `Install.pm` hook target) delegates to
 `/usr/share/proxmox-wifi/host-net/bin/pwe-host-net-apply.sh --target-root
-<targetdir> --state-dir /run/proxmox-wifi` when `result.env` exists.
+<targetdir> --state-dir /run/proxmox-wifi` when `result.env` exists, then to
+`/usr/share/proxmox-wifi/guest-net/bin/pwe-guest-net-apply.sh --target-root
+<targetdir> --dhcp` (T7; `--guestnet-no-dhcp` selects static-only; both hooks
+are preflighted before any network write).
 
 ## What gets written into the target
 
@@ -73,8 +76,11 @@ target hook is not patched again: `iso/payload/pwe-wifi-payload-apply.sh`
 6. **Boot units** (enabled for `multi-user.target`):
    `proxmox-wifi-recover.service` then `proxmox-wifi-verify.service`.
    Ordering: `networking.service` → `proxmox-wifi-recover.service` →
-   `proxmox-wifi-verify.service` → (T7) `proxmox-wifi-guestnat.service`
-   (`After=network-online.target proxmox-wifi-verify.service`). Both units use
+   `proxmox-wifi-verify.service` → `proxmox-wifi-guestnat.service` →
+   `proxmox-wifi-guestdhcp.service` (T7, dedicated dnsmasq, condition-skipped
+   without `/usr/sbin/dnsmasq`). The T6 verify unit keeps the name
+   `proxmox-wifi-verify.service`; T7 NAT orders `After=network-online.target
+   networking.service proxmox-wifi-verify.service`. Both T6 units use
    `SuccessExitStatus=0 1 2` so a failed Wi-Fi link never fails boot or
    blocks Ethernet management networking.
 
@@ -183,5 +189,7 @@ if the staged payload hook lacks the T6 host-net invocation.
   than rendered invalid.
 - TUI/auto-installer frontends do not create `/run/proxmox-wifi/result.env`;
   their installs leave networking untouched.
-- Guest NAT (`vmbr100` etc.) is T7 (`guest-net/`); this component never
-  bridges Wi-Fi.
+- Guest NAT (`vmbr100` with `bridge-ports none`, ip_forward, nftables
+  `pve-wifi-nat`, dedicated dnsmasq DHCP) is T7 (`guest-net/`,
+  `docs/wifi-guest-networking.md`); the T4 target hook runs T7 after host-net
+  apply when `result.env` exists. This component never bridges Wi-Fi.

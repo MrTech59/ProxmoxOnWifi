@@ -25,18 +25,23 @@
 #     network configuration to the T6 host-net apply hook
 #     (/usr/share/proxmox-wifi/host-net/bin/pwe-host-net-apply.sh): interfaces.d
 #     Wi-Fi stanza (mode 0600), safe /etc/network/interfaces rewrite, .link
-#     naming, DNS, recovery/verify systemd units. Without a Wi-Fi result
+#     naming, DNS, recovery/verify systemd units, and then delegates routed/NAT
+#     guest networking to the T7 guest-net provisioning hook
+#     (/usr/share/proxmox-wifi/guest-net/bin/pwe-guest-net-apply.sh): vmbr100
+#     (bridge-ports none), IPv4 forwarding, nftables/iptables NAT service and
+#     dedicated dnsmasq DHCP config/unit. Without a Wi-Fi result
 #     (Ethernet-only/fallback install) the network configuration is untouched.
 #
 # This hook itself never edits /etc/network/interfaces, /etc/network/interfaces.d/*,
 # /etc/resolv.conf or any other networking configuration; that is exclusively
-# the host-net persistence hook's job. Existing files with unexpected content
-# are never overwritten: both hooks fail closed instead.
+# the host-net/guest-net provisioning hooks' job. Existing files with unexpected
+# content are never overwritten: all three scripts fail closed.
 #
 # Usage:
 #   pwe-wifi-payload-apply.sh [--target-root DIR] [--live-root DIR]
 #                             [--payload-dir DIR] [--payload-env FILE]
-#                             [--hostnet-hook FILE] [--wifi-state-dir DIR]
+#                             [--hostnet-hook FILE] [--guestnet-hook FILE]
+#                             [--guestnet-no-dhcp] [--wifi-state-dir DIR]
 #                             [--allow-missing-packages] [--help]
 
 set -Eeuo pipefail
@@ -49,6 +54,8 @@ PAYLOAD_DIR=''
 PAYLOAD_ENV=''
 ALLOW_MISSING_PACKAGES=0
 HOSTNET_HOOK=${PWE_HOSTNET_HOOK:-/usr/share/proxmox-wifi/host-net/bin/pwe-host-net-apply.sh}
+GUESTNET_HOOK=${PWE_GUESTNET_HOOK:-/usr/share/proxmox-wifi/guest-net/bin/pwe-guest-net-apply.sh}
+GUESTNET_DHCP=${PWE_GUESTNET_DHCP:-1}
 WIFI_STATE_DIR=${PWE_WIFI_STATE_DIR:-/run/proxmox-wifi}
 ENV_REL_DEFAULT=usr/share/proxmox-wifi/share/pwe-wifi-payload.env
 
@@ -65,6 +72,11 @@ Options:
   --hostnet-hook FILE        T6 host-net persistence hook invoked when a Wi-Fi result
                              exists (default: /usr/share/proxmox-wifi/host-net/bin/
                              pwe-host-net-apply.sh).
+  --guestnet-hook FILE       T7 guest-net provisioning hook invoked after host-net
+                             when a Wi-Fi result exists (default: /usr/share/proxmox-wifi/
+                             guest-net/bin/pwe-guest-net-apply.sh).
+  --guestnet-no-dhcp         Provision guest bridge/NAT without the dnsmasq DHCP
+                             config/unit (static guest addressing only).
   --wifi-state-dir DIR       Live Wi-Fi result state directory (default: /run/proxmox-wifi).
   --allow-missing-packages   Do not require the seven Wi-Fi packages in the target dpkg
                              database (for file-level recovery/tests).
@@ -88,6 +100,8 @@ while (($#)); do
         --payload-dir) PAYLOAD_DIR=$2; shift 2 ;;
         --payload-env) PAYLOAD_ENV=$2; shift 2 ;;
         --hostnet-hook) HOSTNET_HOOK=$2; shift 2 ;;
+        --guestnet-hook) GUESTNET_HOOK=$2; shift 2 ;;
+        --guestnet-no-dhcp) GUESTNET_DHCP=0; shift ;;
         --wifi-state-dir) WIFI_STATE_DIR=$2; shift 2 ;;
         --allow-missing-packages) ALLOW_MISSING_PACKAGES=1; shift ;;
         --help|-h) usage; exit 0 ;;
@@ -369,14 +383,25 @@ if [ -n "$MODPROBE_BIN" ]; then
         || die "modprobe dependency output lacks updates/dkms/wl.ko"
 fi
 
-# --- 8. Persistent host Wi-Fi networking (T6) --------------------------------
+# --- 8. Persistent host Wi-Fi networking (T6) + guest NAT (T7) ---------------
 if [ -r "$WIFI_STATE_DIR/result.env" ]; then
+    # Preflight both hooks before any network mutation so a missing hook
+    # fails closed with the target network configuration untouched.
     [ -x "$HOSTNET_HOOK" ] \
         || die "Wi-Fi result exists in $WIFI_STATE_DIR but the host-net persistence hook is missing: $HOSTNET_HOOK"
+    [ -x "$GUESTNET_HOOK" ] \
+        || die "Wi-Fi result exists in $WIFI_STATE_DIR but the guest-net provisioning hook is missing: $GUESTNET_HOOK"
     log "applying persistent host Wi-Fi configuration from $WIFI_STATE_DIR"
     "$HOSTNET_HOOK" --target-root "$TARGET_ROOT" --state-dir "$WIFI_STATE_DIR" \
         || die "host Wi-Fi persistence apply failed"
-    log "target Wi-Fi payload verified and persistent host Wi-Fi configuration applied: kernel=$PWE_KVER wl.ko=$PWE_WL_KO_SHA256"
+    log "applying routed/NAT guest networking (unbridged Wi-Fi uplink)"
+    guestnet_args=( --target-root "$TARGET_ROOT" )
+    if [ "$GUESTNET_DHCP" != 0 ]; then
+        guestnet_args+=( --dhcp )
+    fi
+    "$GUESTNET_HOOK" "${guestnet_args[@]}" \
+        || die "guest-net provisioning apply failed"
+    log "target Wi-Fi payload verified; persistent host Wi-Fi and guest NAT networking applied: kernel=$PWE_KVER wl.ko=$PWE_WL_KO_SHA256"
 else
     log "target Wi-Fi payload verified: kernel=$PWE_KVER wl.ko=$PWE_WL_KO_SHA256 (no Wi-Fi result in $WIFI_STATE_DIR; network configuration untouched)"
 fi

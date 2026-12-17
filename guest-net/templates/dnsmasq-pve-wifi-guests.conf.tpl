@@ -1,16 +1,19 @@
-# Proxmox Wi-Fi Edition guest DHCP (optional, installed with --dhcp).
-# dnsmasq DHCP-only instance bound to the guest bridge. Requires the
-# dnsmasq package:  apt-get install dnsmasq
-# DNS is disabled (port=0); guests get __DNS__ as resolver via DHCP option.
-# If the host uplink's DNS changes, update PWE_GUEST_DNS and re-run
-# pwe-guest-net-apply, or edit this file and 'systemctl restart dnsmasq'.
-
+# Proxmox Wi-Fi Edition guest DHCP (dedicated dnsmasq instance).
+# Rendered by pwe-guest-net-apply and consumed ONLY by
+# proxmox-wifi-guestdhcp.service via --conf-file. It is deliberately not
+# installed under /etc/dnsmasq.d/, so PVE/SDN or distro dnsmasq configuration
+# is never affected.
+# Requires dnsmasq-base/dnsmasq (binary /usr/sbin/dnsmasq). When the binary is
+# absent the systemd unit is condition-skipped and static guest addressing
+# (or installing dnsmasq later) remains available.
+# DNS is disabled (port=0); guests receive __DNS__ as resolver via DHCP.
 interface=__BRIDGE__
 bind-interfaces
 except-interface=lo
 port=0
 no-resolv
+no-hosts
 dhcp-authoritative
-dhcp-range=__DHCP_RANGE__,__LEASE__
+dhcp-range=__DHCP_START__,__DHCP_END__,__DHCP_LEASE__
 dhcp-option=option:dns-server,__DNS__
 log-dhcp

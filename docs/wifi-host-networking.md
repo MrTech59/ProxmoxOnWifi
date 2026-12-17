@@ -10,14 +10,14 @@
 
 | Layer | Added / modified | Notes |
 |---|---|---|
-| Target-system hook | `iso/payload/pwe-wifi-payload-apply.sh` (T4 hook, invoked from `Install.pm` after package configuration) | After verifying/installing the T4 payload, if `<state-dir>/result.env` exists it invokes `/usr/share/proxmox-wifi/host-net/bin/pwe-host-net-apply.sh --target-root <targetdir> --state-dir /run/proxmox-wifi`. Without a Wi-Fi result (Ethernet-only or Ethernet fallback) it logs and leaves all networking files untouched. Missing host-net hook with a selected Wi-Fi result fails closed. |
+| Target-system hook | `iso/payload/pwe-wifi-payload-apply.sh` (T4 hook, invoked from `Install.pm` after package configuration) | After verifying/installing the T4 payload, if `<state-dir>/result.env` exists it preflights the T6 host-net and T7 guest-net hooks, invokes `/usr/share/proxmox-wifi/host-net/bin/pwe-host-net-apply.sh --target-root <targetdir> --state-dir /run/proxmox-wifi`, then invokes `/usr/share/proxmox-wifi/guest-net/bin/pwe-guest-net-apply.sh --target-root <targetdir> --dhcp` (T7; see `docs/wifi-guest-networking.md`). Without a Wi-Fi result (Ethernet-only or Ethernet fallback) it logs and leaves all networking files untouched. Missing host-net or guest-net hook with a selected Wi-Fi result fails closed before any network write. |
 | Host persistence engine | `host-net/bin/pwe-host-net-apply.sh`, `host-net/lib/pwe-hostnet-common.sh`, `host-net/lib/pwe-hostnet-interfaces.pl` | Validates and renders everything before writing; idempotent (byte-identical on re-run); writes only its own files plus a targeted rewrite of Wi-Fi/bridge stanzas in `/etc/network/interfaces`. |
 | Target templates | `host-net/templates/interfaces-wifi.tpl`, `proxmox-wifi-recover.service`, `proxmox-wifi-verify.service`, `dhclient-exit-proxmox-wifi.sh` | See §4 and §5. |
 | Boot recovery / verification / repair | `host-net/bin/pwe-host-net-recover.sh` (new), `pwe-host-net-firstboot.sh` (updated), `pwe-host-net-repair.sh` (updated) | Bounded retry for failed association/DHCP, status files, journal logging, manual recovery commands. Never fails the boot transaction. |
-| Live injection | `iso/inject-hostnet-live.sh` (new), called by `iso/inject-wifi-live.sh` after `inject-wifi-installer.sh` | Copies the host-net tree to `/usr/share/proxmox-wifi/host-net/`; fail-closed on conflicts or a payload hook that predates the T6 invocation. |
-| Verifier | `iso/verify-wifi-payload.sh` | Also checks the host-net invocation in the staged/live target hook and the injected host-net payload files/modes/syntax. |
+| Live injection | `iso/inject-hostnet-live.sh` (new), called by `iso/inject-wifi-live.sh` after `inject-wifi-installer.sh`; T7 `iso/inject-guestnet-live.sh` runs after it | Copies the host-net tree to `/usr/share/proxmox-wifi/host-net/`; fail-closed on conflicts or a payload hook that predates the T6 invocation. T7 copies guest-net to `/usr/share/proxmox-wifi/guest-net/` and requires both T6/T7 hook markers. |
+| Verifier | `iso/verify-wifi-payload.sh` | Also checks the host-net (and T7 guest-net) invocation in the staged/live target hook and the injected host-net/guest-net payload files/modes/syntax; target-root guest checks are documented in `docs/wifi-guest-networking.md`. |
 | Proxmox core | **Unchanged** | No Proxmox package or `Install.pm` patch change; T4's minimal hook is reused. No initrd, bootloader, kernel or signed shim changes. |
-| T5 / guest-net | **Unchanged** | T5 result format and `Config` handoff untouched; `proxmox-wifi-verify.service` name preserved so T7 `proxmox-wifi-guestnat.service` ordering stays valid. |
+| T5 / guest-net | T5 unchanged; T7 guest-net integrated downstream | T5 result format and `Config` handoff untouched; `proxmox-wifi-verify.service` name preserved so T7 `proxmox-wifi-guestnat.service`/`proxmox-wifi-guestdhcp.service` ordering stays valid. T7 runs after T6 host-net apply only when `result.env` exists. |
 
 `host-net/patches/proxinstall-hostnet-hook.patch` and its generator were
 removed: they targeted a post-`extract_data()` `proxinstall` hook from the
@@ -38,9 +38,12 @@ Proxmox::Install::extract_data()
   │     ├─ verifies/installs wl.ko, blacklist, modules-load, regdb, tools,
   │     │  depmod metadata; checks 7 pinned packages
   │     └─ if /run/proxmox-wifi/result.env exists:
+  │          [preflight host-net + guest-net hooks; either missing aborts]
   │          /usr/share/proxmox-wifi/host-net/bin/pwe-host-net-apply.sh
   │              --target-root /target --state-dir /run/proxmox-wifi
-  │          (failure aborts the install; no silent Wi-Fi-less target)
+  │          /usr/share/proxmox-wifi/guest-net/bin/pwe-guest-net-apply.sh
+  │              --target-root /target --dhcp
+  │          (failure of either aborts the install; no silent Wi-Fi-less target)
   ├─ update-initramfs -c -k 7.0.14-30-pve
   └─ grub-install / prepare_grub_efi_boot_esp / update-grub
 ```
@@ -55,11 +58,14 @@ Proxmox::Install::extract_data()
   target interface config are in place before the kernel/initramfs/bootloader
   finalization steps.
 - The hook takes `WIFI_STATE_DIR`/`PWE_WIFI_STATE_DIR` (default
-  `/run/proxmox-wifi`) and `HOSTNET_HOOK`/`PWE_HOSTNET_HOOK` overrides for
-  tests and recovery.
+  `/run/proxmox-wifi`), `HOSTNET_HOOK`/`PWE_HOSTNET_HOOK` and
+  `GUESTNET_HOOK`/`PWE_GUESTNET_HOOK` overrides (`--guestnet-no-dhcp` /
+  `PWE_GUESTNET_DHCP=0` selects static-only guest provisioning) for tests and
+  recovery.
 - Live tree layout after `iso/inject-wifi-live.sh`:
   `/usr/share/proxmox-wifi/bin/pwe-wifi-payload-apply.sh` (T4, updated),
   `/usr/share/proxmox-wifi/host-net/{bin,lib,templates}/…` + `README.md` (T6),
+  `/usr/share/proxmox-wifi/guest-net/{bin,lib,templates}/…` + `README.md` (T7),
   `/usr/share/proxmox-wifi/{bin/pwe-wifi-stage.sh,lib,templates}` (T5).
 
 ## 3. Role detection and `/etc/network/interfaces` handling
@@ -142,7 +148,7 @@ Wi-Fi bridge and never creates a bridge containing Wi-Fi.
 | `/usr/local/sbin/proxmox-wifi-{recover,firstboot,repair}` | symlink | `../lib/proxmox-wifi/bin/…` | Commands invoked by units and operator |
 | `/etc/systemd/system/proxmox-wifi-recover.service` | 0644 (+ wants symlink) | `templates/proxmox-wifi-recover.service` | Boot retry unit |
 | `/etc/systemd/system/proxmox-wifi-verify.service` | 0644 (+ wants symlink) | `templates/proxmox-wifi-verify.service` | Boot verification unit |
-| `/etc/network/interfaces.d/zz-proxmox-wifi-guests` etc. | — | **T7** | Guest NAT bridge (`vmbr100`), forwarding/NAT |
+| `/etc/network/interfaces.d/zz-proxmox-wifi-guests`, `/etc/pve-wifi/guest.env`, `/etc/pve-wifi/dnsmasq-guests.conf`, `proxmox-wifi-guestnat.service`, `proxmox-wifi-guestdhcp.service`, runtime guest-net payload | 0644/0755 | **T7** | Routed guest bridge (`vmbr100`, `bridge-ports none`), ip_forward/NAT, dedicated dnsmasq DHCP instance; see `docs/wifi-guest-networking.md` |
 
 ### Drop-in template (`host-net/templates/interfaces-wifi.tpl`)
 
@@ -266,7 +272,14 @@ mult-user.target ───►│ networking.service (ifupdown2: ifup -a)     │
                      ┌───────────────────▼─────────────────────────┐
                      │ proxmox-wifi-guestnat.service (T7)          │
                      │   After=network-online.target               │
+                     │         networking.service                  │
                      │         proxmox-wifi-verify.service         │
+                     └───────────────────┬─────────────────────────┘
+                                         │ (ordered After=; optional)
+                     ┌───────────────────▼─────────────────────────┐
+                     │ proxmox-wifi-guestdhcp.service (T7)         │
+                     │   dedicated dnsmasq DHCP on vmbr100         │
+                     │   ConditionPathExists=/usr/sbin/dnsmasq     │
                      └─────────────────────────────────────────────┘
 ```
 
@@ -352,15 +365,16 @@ bash tests/run-component-tests.sh
 bash host-net/tests/test-pwe-host-net.sh
 bash iso/tests/test-hostnet-hook.sh
 
-# 2. Live installer tree injection (T4 payload + T5 stage + T6 host-net)
-WORK=/var/tmp/pwe-t6
+# 2. Live installer tree injection (T4 payload + T5 stage + T6 host-net + T7 guest-net)
+WORK=/var/tmp/pwe-t7
 xorriso -osirrox on -indev "$ISO" -extract /pve-installer.squashfs "$WORK/pve-installer.squashfs"
 sudo unsquashfs -no-progress -d "$WORK/installer-sqfs" "$WORK/pve-installer.squashfs"
 # Build the payload from the current repo sources (T8 does this in the ISO build);
-# an older prebuilt payload lacks the T6 invocation and is rejected.
+# an older prebuilt payload lacks the T6/T7 invocations and is rejected.
 bash iso/build-wifi-payload.sh --iso-tree /path/to/extracted-official-iso-tree
 sudo bash iso/inject-wifi-live.sh "$WORK/installer-sqfs" /var/tmp/pwe-wifi-payload/payload
-# inject-wifi-live.sh calls inject-hostnet-live.sh then verify-wifi-payload.sh
+# inject-wifi-live.sh calls inject-hostnet-live.sh, inject-guestnet-live.sh,
+# then verify-wifi-payload.sh
 
 # 3. Manual re-apply against a mounted target root (during install/debug)
 bash host-net/bin/pwe-host-net-apply.sh --target-root /target --state-dir /run/proxmox-wifi
@@ -372,25 +386,28 @@ systemctl status proxmox-wifi-recover.service proxmox-wifi-verify.service
 ```
 
 `inject-hostnet-live.sh` requires the T4 hook to exist and contain the
-host-net invocation marker; it aborts without writing if a destination file
-conflicts or the staged payload is stale. Re-running with identical inputs is
-a no-op (tree snapshot identical).
+host-net invocation marker; `inject-guestnet-live.sh` requires both T6 and T7
+markers. They abort without writing if a destination file conflicts or the
+staged payload is stale. Re-running with identical inputs is a no-op (tree
+snapshot identical). T7 details, target files, NAT/DHCP behavior, simulated
+netns evidence and rollback are in `docs/wifi-guest-networking.md`.
 
 ## 9. Verification evidence (WSL2 Debian 13.5)
 
 | Check | Result |
 |---|---|
 | `host-net/tests/test-pwe-host-net.sh` | 193 passed / 0 failed: realistic PVE `generate_ifupdown2_config()` fixtures (vmbr0-over-Wi-Fi mgmt, Ethernet mgmt + Wi-Fi uplink), DHCP/static/open, static DNS + resolv.conf backup, mgmt DHCP DNS hook + marker, uplink DHCP backup/restore + route demotion, POSIX-sh dhclient hook sourcing, credential modes/no-plaintext/no-secret, stock PVE `50-pmx-*.link` adoption + conflicting `--canon-name`, idempotent tree snapshots, fail-closed validation with unchanged target (short PSK, missing `wpa_passphrase`, bad iface, conflicting drop-in/.link, missing wpasupplicant, mixed bridge/VLAN/bond), recover already-connected/retry-success/all-fail/missing-interface, firstboot ok/degraded/DNS-missing, repair status/reconnect/dns-refresh/ethernet, SSID quote escaping |
-| `iso/tests/test-hostnet-hook.sh` | 49 passed / 0 failed: `inject-hostnet-live.sh` fixture injection/modes/idempotency/conflict/stale-payload fail-closed; `pwe-wifi-payload-apply.sh` end-to-end with selected Wi-Fi result creates drop-in/mode/DNS/host.env/units (removing vmbr0-over-Wi-Fi, preserving eth0); no-result Ethernet fallback leaves `interfaces` + `resolv.conf` SHA-256 unchanged and creates no host-net files; missing host-net hook with result fails closed |
-| Full component runner (`bash tests/run-component-tests.sh`) | All suites pass including T4 payload hook 32/0, T5 inject 28/0, T6 host-net 193/0, T6 hook/inject 49/0, installer/wifi 69/0, guest-net 82/0, GUI 11 scenarios/120 checks 0 failed; all shell scripts `bash -n` clean |
-| Real official stock-file check (WSL Debian 13.5) | Rebuilt the T4 payload from current repo sources (30 passed / 0 failed in `verify-wifi-payload.sh --payload`), extracted the selected official files from the verified `pve-installer.squashfs` (`usr/bin/proxinstall`, `usr/share/perl5/Proxmox/Install.pm`, `usr/lib/modules/7.0.14-30-pve/kernel/net/wireless/cfg80211.ko`), ran `iso/inject-wifi-live.sh`: exit 0 with `verify-wifi-payload.sh --installer-root` **60 passed / 0 failed** (including the T6 host-net invocation and injected host-net payload checks); a second run exited 0 and produced a byte-identical tree (hash/mode/symlink snapshot). Logs: handoff `t6-artifacts/t6-real-installer-inject-debian13.txt` and `t6-real-installer-inject-summary.txt` |
+| `iso/tests/test-hostnet-hook.sh` | 75 passed / 0 failed (T7 adds target-hook guest-net integration): `inject-hostnet-live.sh` fixture injection/modes/idempotency/conflict/stale-payload fail-closed; `pwe-wifi-payload-apply.sh` end-to-end with selected Wi-Fi result creates host drop-in/mode/DNS/host.env/units (removing vmbr0-over-Wi-Fi, preserving eth0) and T7 guest bridge/NAT/DHCP/runtime (idempotent byte/mode/symlink-identical target); no-result Ethernet fallback leaves `interfaces` + `resolv.conf` SHA-256 unchanged and creates no host/guest files; missing host-net or guest-net hook with result fails closed before network writes; `--guestnet-no-dhcp` static path |
+| Full component runner (`bash tests/run-component-tests.sh`) | All suites pass including T4 payload hook 32/0, T5 inject 28/0, T7 inject 35/0, T6/T7 hook 75/0, T6 host-net 193/0, guest-net mocked 213/0, guest-net simulated 28/0 (root netns), installer/wifi 69/0, GUI 11 scenarios/120 checks 0 failed; all shell scripts `bash -n` clean |
+| Real official installer tree check (WSL Debian 13.5) | Rebuilt the T4 payload from current repo sources, unsquashed the official `pve-installer.squashfs` fresh (2.2 GB tree), ran `iso/inject-wifi-live.sh`: exit 0 with `verify-wifi-payload.sh --installer-root` **66 passed / 0 failed** (T4+T5+T6+T7 hook markers, injected host-net and guest-net payloads); a second run exited 0. Target-root hook + verifier evidence is in `docs/wifi-guest-networking.md` §8 |
 | Static checks | `bash -n` all shell scripts, `shellcheck -S warning -x` on all changed/new scripts (exit 0), `perl -c host-net/lib/pwe-hostnet-interfaces.pl`, `sh -n host-net/templates/dhclient-exit-proxmox-wifi.sh` (dash), `git diff --check` clean, `build/check-build-env.sh` 94 passed / 0 failed |
 
 ### Verified gaps / limitations
 
-- **Real-tree check scope:** the real official-file check above used the stock
-  files required by the injectors/verifier, not a full 28k-inode installer
-  tree or a repacked ISO; T8 performs the full rebuild and T9 boots it.
+- **Real-tree check scope:** the T6 run used selected official files; the T7
+  run injected the full fresh official `pve-installer.squashfs` tree and
+  verified it (66/0). No repacked ISO exists yet; T8 performs the full rebuild
+  and T9 boots it.
 - **No runtime boot/hardware verification in T6:** ifupdown2 + wpasupplicant
   actual association, DHCP, recovery service execution and network-manager
   behavior are mocked. Real install/boot is T9 (QEMU BIOS/UEFI) and T10
@@ -411,8 +428,10 @@ a no-op (tree snapshot identical).
   VLAN raw device is rejected rather than guessed.
 - **TUI/auto installers** do not execute the GUI Wi-Fi stage, so no
   `result.env` exists and T6 leaves their networking untouched.
-- **T7 guest networking:** not part of T6; `proxmox-wifi-verify.service` name
-  and ordering are preserved for `proxmox-wifi-guestnat.service`.
+- **T7 guest networking:** implemented in `guest-net/` and wired into the same
+  target hook after T6 host-net apply (`docs/wifi-guest-networking.md`);
+  `proxmox-wifi-verify.service` name and ordering are preserved for
+  `proxmox-wifi-guestnat.service` and `proxmox-wifi-guestdhcp.service`.
 - **Linux Mint host:** still unreachable from this session; commands verified
   in WSL2 Debian 13.5 only.
 - **Licensing:** unchanged from T3/T4 — `pve-broadcom-sta-wl`/`wl.ko` must not

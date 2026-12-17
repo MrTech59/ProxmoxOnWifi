@@ -550,6 +550,11 @@ check_install_hook() { # <env> <root>
     else
         bad "$env" "target apply hook lacks the T6 host-net persistence invocation (stale payload?)"
     fi
+    if [ -x "$hook" ] && grep -qF 'guest-net/bin/pwe-guest-net-apply.sh' "$hook"; then
+        ok "$env" "target apply hook delegates guest NAT provisioning to guest-net"
+    else
+        bad "$env" "target apply hook lacks the T7 guest-net invocation (stale payload?)"
+    fi
 }
 
 check_hostnet_live() { # <env> <root>
@@ -585,6 +590,50 @@ check_hostnet_live() { # <env> <root>
         ok "$env" "host-net shell and interface-rewrite helper pass syntax checks"
     else
         bad "$env" "host-net helper syntax check failed"
+    fi
+}
+
+check_guestnet_live() { # <env> <root>
+    local env=$1 root=$2 base="$2/usr/share/proxmox-wifi/guest-net" rel want missing=0
+    local -a specs=(
+        "0755 bin/pwe-guest-net-apply.sh"
+        "0755 bin/pwe-guestnat-apply.sh"
+        "0644 lib/pwe-guestnet-common.sh"
+        "0644 templates/interfaces-guests.tpl"
+        "0644 templates/pve-wifi-guestnat.nft.tpl"
+        "0644 templates/proxmox-wifi-guestnat.service"
+        "0644 templates/proxmox-wifi-guestdhcp.service"
+        "0644 templates/dnsmasq-pve-wifi-guests.conf.tpl"
+        "0644 templates/sysctl-guest-nat.conf"
+        "0644 README.md"
+    )
+    for spec in "${specs[@]}"; do
+        want=${spec%% *}
+        rel=${spec#* }
+        if [ -f "$base/$rel" ] && [ ! -L "$base/$rel" ] && [ "$(stat -c %a "$base/$rel")" = "$((10#$want))" ]; then
+            :
+        else
+            bad "$env" "guest-net file missing or wrong mode: /usr/share/proxmox-wifi/guest-net/$rel (expected $want)"
+            missing=$((missing + 1))
+        fi
+    done
+    if [ "$missing" -eq 0 ]; then
+        ok "$env" "guest-net routed/NAT payload injected (apply/runtime, lib, templates, README)"
+    fi
+    if bash -n "$base/bin/pwe-guest-net-apply.sh" 2>/dev/null &&
+        bash -n "$base/bin/pwe-guestnat-apply.sh" 2>/dev/null &&
+        bash -n "$base/lib/pwe-guestnet-common.sh" 2>/dev/null; then
+        ok "$env" "guest-net shell scripts pass syntax checks"
+    else
+        bad "$env" "guest-net shell syntax check failed"
+    fi
+    if [ -f "$base/templates/interfaces-guests.tpl" ] &&
+        grep -qF 'bridge-ports none' "$base/templates/interfaces-guests.tpl" &&
+        grep -qF 'masquerade' "$base/templates/pve-wifi-guestnat.nft.tpl" &&
+        grep -qF 'ConditionPathExists=/usr/sbin/dnsmasq' "$base/templates/proxmox-wifi-guestdhcp.service"; then
+        ok "$env" "guest-net templates preserve bridge-ports none, NAT masquerade and condition-skipped dnsmasq unit"
+    else
+        bad "$env" "guest-net templates lack expected bridge/NAT/DHCP invariants"
     fi
 }
 
@@ -667,6 +716,11 @@ check_payload_dir() {
     else
         bad "$env" "staged target apply hook lacks the T6 host-net invocation (rebuild payload)"
     fi
+    if [ -f "$dir/live-files/$PWE_HOOK_REL" ] && grep -qF 'guest-net/bin/pwe-guest-net-apply.sh' "$dir/live-files/$PWE_HOOK_REL"; then
+        ok "$env" "staged target apply hook invokes T7 guest-net provisioning"
+    else
+        bad "$env" "staged target apply hook lacks the T7 guest-net invocation (rebuild payload)"
+    fi
     [ -f "$dir/live-files/$PWE_ENV_REL" ] && ok "$env" "live-files includes generated payload env" \
         || bad "$env" "live-files lacks generated payload env"
     if [ "$PAYLOAD_ENV_LOADED" = 1 ]; then
@@ -707,6 +761,7 @@ check_installer_root() {
     check_kernel_config "$env" "$root"
     check_install_hook "$env" "$root"
     check_hostnet_live "$env" "$root"
+    check_guestnet_live "$env" "$root"
     local rel missing_count=0
     for rel in "${BINARIES[@]}" "${REGDB_COPY[@]}"; do
         if [ -f "$root/$rel" ] && { [ -x "$root/$rel" ] || [ "$rel" = "${REGDB_COPY[0]}" ] || [ "$rel" = "${REGDB_COPY[1]:-}" ]; }; then
@@ -753,6 +808,7 @@ check_live_root() {
     check_kernel_config "$env" "$root"
     check_install_hook "$env" "$root"
     check_hostnet_live "$env" "$root"
+    check_guestnet_live "$env" "$root"
     local bin
     for bin in "${BINARIES[@]}"; do
         check_binary "$env" "$root" "$bin" "live tool"
@@ -774,11 +830,204 @@ check_live_root() {
     echo
 }
 
+# --- Target guest networking checks (T7) ------------------------------------
+check_no_wifi_bridged() { # <env> <root>
+    local env=$1 root=$2 hostenv="$2/etc/pve-wifi/host.env" wifi_iface='' wifi_kernel='' vals
+    local badbridge=0 file ports port
+    local -a port_list=()
+    if [ -f "$hostenv" ]; then
+        vals=$(bash -c 'set +u; . "$1" 2>/dev/null || true; printf "%s|%s" "${PWE_WIFI_IFACE:-}" "${PWE_WIFI_KERNEL_NAME:-}"' _ "$hostenv" 2>/dev/null || true)
+        IFS='|' read -r wifi_iface wifi_kernel <<<"$vals" || true
+    fi
+    for file in "$root/etc/network/interfaces" "$root"/etc/network/interfaces.d/*; do
+        [ -f "$file" ] || continue
+        while IFS= read -r ports; do
+            port_list=()
+            read -r -a port_list <<<"$ports"
+            for port in "${port_list[@]}"; do
+                if [[ "$port" == wl* ]] ||
+                    { [ -n "$wifi_iface" ] && [ "$port" = "$wifi_iface" ]; } ||
+                    { [ -n "$wifi_kernel" ] && [ "$port" = "$wifi_kernel" ]; }; then
+                    bad "$env" "bridge over Wi-Fi interface detected in $file (bridge-ports: $ports)"
+                    badbridge=1
+                fi
+            done
+        done < <(awk '
+            /^[[:space:]]*bridge[-_]ports[[:space:]]+/ {
+                sub(/^[[:space:]]*bridge[-_]ports[[:space:]]+/, "")
+                print
+            }
+        ' "$file")
+    done
+    if [ "$badbridge" -eq 0 ]; then
+        ok "$env" "no Wi-Fi interface is used as a bridge port (routed/NAT topology preserved)"
+    fi
+}
+
+check_target_guestnet() { # <env> <root>
+    local env=$1 root=$2
+    local hostenv="$root/etc/pve-wifi/host.env"
+    local guestenv="$root/etc/pve-wifi/guest.env"
+    local dropin="$root/etc/network/interfaces.d/zz-proxmox-wifi-guests"
+    if [ ! -f "$guestenv" ] && [ ! -e "$dropin" ] && [ ! -L "$dropin" ]; then
+        if [ -f "$hostenv" ]; then
+            bad "$env" "Wi-Fi host.env present but guest-net provisioning is missing (/etc/pve-wifi/guest.env, $dropin)"
+        else
+            note "$env" "no Wi-Fi host.env/guest-net provisioning present (Ethernet-only/fallback install); guest-net checks skipped"
+        fi
+        return 0
+    fi
+    if [ ! -f "$guestenv" ]; then
+        bad "$env" "guest-net drop-in exists without /etc/pve-wifi/guest.env"
+        return 0
+    fi
+    local vals gbridge='' gcidr='' ghost='' gdhcp='' grange='' gdns='' guplink=''
+    vals=$(bash -c 'set -e; . "$1"; printf "%s|%s|%s|%s|%s|%s|%s" "${PWE_GUEST_BRIDGE:-}" "${PWE_GUEST_CIDR:-}" "${PWE_GUEST_HOST_IP:-}" "${PWE_GUEST_DHCP:-}" "${PWE_GUEST_DHCP_RANGE:-}" "${PWE_GUEST_DNS:-}" "${PWE_GUEST_UPLINK:-}"' _ "$guestenv" 2>/dev/null || true)
+    IFS='|' read -r gbridge gcidr ghost gdhcp grange gdns guplink <<<"$vals" || true
+    if [[ "$gbridge" =~ ^[A-Za-z0-9_.:-]{1,15}$ ]] &&
+        [[ "$gcidr" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/([0-9]|[12][0-9]|30)$ ]] &&
+        [[ "$ghost" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] &&
+        [[ "$gdhcp" == 0 || "$gdhcp" == 1 ]]; then
+        ok "$env" "guest.env metadata valid (bridge=$gbridge cidr=$gcidr host=$ghost dhcp=$gdhcp uplink_pin=${guplink:-auto})"
+    else
+        bad "$env" "guest.env metadata invalid or unreadable: $guestenv"
+        return 0
+    fi
+    local prefix=${gcidr#*/}
+
+    if [ -f "$dropin" ] && [ ! -L "$dropin" ]; then
+        if [ "$(stat -c %a "$dropin")" = 644 ] &&
+            grep -qx "auto $gbridge" "$dropin" &&
+            grep -qx "iface $gbridge inet static" "$dropin" &&
+            grep -qx "	address $ghost/$prefix" "$dropin" &&
+            grep -qx "	bridge-ports none" "$dropin"; then
+            ok "$env" "guest bridge drop-in is routed (bridge-ports none, $ghost/$prefix, mode 644)"
+        else
+            bad "$env" "guest bridge drop-in content/mode unexpected: $dropin (expected bridge-ports none and address $ghost/$prefix)"
+        fi
+    else
+        bad "$env" "guest bridge drop-in missing: $dropin"
+    fi
+
+    local sysctl="$root/etc/sysctl.d/90-pve-wifi-guest-nat.conf"
+    if [ -f "$sysctl" ] && [ "$(stat -c %a "$sysctl")" = 644 ] && grep -qx 'net.ipv4.ip_forward=1' "$sysctl"; then
+        ok "$env" "IPv4 forwarding sysctl drop-in present (net.ipv4.ip_forward=1)"
+    else
+        bad "$env" "IPv4 forwarding sysctl drop-in missing/wrong: $sysctl"
+    fi
+
+    local natunit="$root/etc/systemd/system/proxmox-wifi-guestnat.service"
+    local dhcpunit="$root/etc/systemd/system/proxmox-wifi-guestdhcp.service"
+    local wants="$root/etc/systemd/system/multi-user.target.wants"
+    if [ -f "$natunit" ] &&
+        grep -q '^After=.*network-online.target' "$natunit" &&
+        grep -q '^After=.*proxmox-wifi-verify.service' "$natunit" &&
+        grep -qF 'ConditionPathExists=/etc/pve-wifi/guest.env' "$natunit" &&
+        grep -qF 'ExecStart=/usr/local/lib/proxmox-wifi/bin/pwe-guestnat-apply.sh start' "$natunit"; then
+        ok "$env" "guest NAT systemd unit ordering/invocation valid"
+    else
+        bad "$env" "guest NAT systemd unit missing or invalid: $natunit"
+    fi
+    if [ -L "$wants/proxmox-wifi-guestnat.service" ] &&
+        [ "$(readlink "$wants/proxmox-wifi-guestnat.service")" = "../proxmox-wifi-guestnat.service" ]; then
+        ok "$env" "guest NAT unit enabled for multi-user.target"
+    else
+        bad "$env" "guest NAT unit wants symlink missing/wrong"
+    fi
+
+    local rel missing_runtime=0
+    local -a rspecs=(
+        "0755 usr/local/lib/proxmox-wifi/bin/pwe-guestnat-apply.sh"
+        "0644 usr/local/lib/proxmox-wifi/lib/pwe-guestnet-common.sh"
+        "0644 usr/local/lib/proxmox-wifi/templates/pve-wifi-guestnat.nft.tpl"
+        "0644 usr/local/lib/proxmox-wifi/templates/interfaces-guests.tpl"
+        "0644 usr/local/lib/proxmox-wifi/templates/proxmox-wifi-guestnat.service"
+        "0644 usr/local/lib/proxmox-wifi/templates/proxmox-wifi-guestdhcp.service"
+        "0644 usr/local/lib/proxmox-wifi/README-guest-net.md"
+    )
+    for spec in "${rspecs[@]}"; do
+        local want=${spec%% *}
+        rel=${spec#* }
+        if [ -f "$root/$rel" ] && [ ! -L "$root/$rel" ] && [ "$(stat -c %a "$root/$rel")" = "$((10#$want))" ]; then
+            :
+        else
+            bad "$env" "guest-net target runtime file missing/wrong mode: /$rel (expected $want)"
+            missing_runtime=$((missing_runtime + 1))
+        fi
+    done
+    if [ "$missing_runtime" -eq 0 ] &&
+        bash -n "$root/usr/local/lib/proxmox-wifi/bin/pwe-guestnat-apply.sh" 2>/dev/null &&
+        bash -n "$root/usr/local/lib/proxmox-wifi/lib/pwe-guestnet-common.sh" 2>/dev/null; then
+        ok "$env" "guest-net runtime payload installed with valid syntax"
+    else
+        bad "$env" "guest-net runtime payload incomplete or has syntax errors"
+    fi
+
+    if [ "$gdhcp" = 1 ]; then
+        local dnsmasq="$root/etc/pve-wifi/dnsmasq-guests.conf"
+        local dns_ok=1 grange_start=${grange%-*} grange_end=${grange#*-}
+        if [ -f "$dnsmasq" ] && [ "$(stat -c %a "$dnsmasq")" = 644 ] &&
+            grep -qx "interface=$gbridge" "$dnsmasq" &&
+            grep -qx 'bind-interfaces' "$dnsmasq" &&
+            grep -qx 'port=0' "$dnsmasq" &&
+            grep -q "^dhcp-range=${grange_start},${grange_end}," "$dnsmasq"; then
+            if [ -n "$gdns" ]; then
+                grep -qx "dhcp-option=option:dns-server,$gdns" "$dnsmasq" || dns_ok=0
+            fi
+        else
+            dns_ok=0
+        fi
+        if [ "$dns_ok" = 1 ]; then
+            ok "$env" "dedicated guest dnsmasq DHCP config valid (range=$grange dns=${gdns:-unset})"
+        else
+            bad "$env" "guest dnsmasq DHCP config missing/wrong: $dnsmasq"
+        fi
+        if [ -f "$dhcpunit" ] &&
+            grep -qx 'User=dnsmasq' "$dhcpunit" &&
+            grep -qx 'RuntimeDirectory=proxmox-wifi-guestdhcp' "$dhcpunit" &&
+            grep -q '^AmbientCapabilities=.*CAP_NET_ADMIN' "$dhcpunit" &&
+            grep -qF 'ConditionPathExists=/usr/sbin/dnsmasq' "$dhcpunit" &&
+            grep -qF 'ConditionPathExists=/etc/pve-wifi/dnsmasq-guests.conf' "$dhcpunit" &&
+            grep -qF -- '--conf-file=/etc/pve-wifi/dnsmasq-guests.conf' "$dhcpunit" &&
+            grep -qF -- '--dhcp-leasefile=/run/proxmox-wifi-guestdhcp/dnsmasq.leases' "$dhcpunit" &&
+            grep -qF -- '--log-facility=-' "$dhcpunit" &&
+            [ -L "$wants/proxmox-wifi-guestdhcp.service" ] &&
+            [ "$(readlink "$wants/proxmox-wifi-guestdhcp.service")" = "../proxmox-wifi-guestdhcp.service" ]; then
+            ok "$env" "dedicated guest DHCP systemd unit installed/enabled (unprivileged user, runtime leasefile, condition-skipped absent dnsmasq)"
+        else
+            bad "$env" "guest DHCP systemd unit missing/invalid: $dhcpunit"
+        fi
+    elif [ "$gdhcp" = 0 ]; then
+        if [ ! -e "$root/etc/pve-wifi/dnsmasq-guests.conf" ] && [ ! -e "$dhcpunit" ] &&
+            [ ! -L "$wants/proxmox-wifi-guestdhcp.service" ]; then
+            ok "$env" "guest DHCP not provisioned (static guest addressing)"
+        else
+            bad "$env" "guest DHCP files present despite PWE_GUEST_DHCP=0"
+        fi
+    fi
+
+    if grep -Eq '^[[:space:]]*(source|source-directory)[[:space:]]+/etc/network/interfaces\.d' "$root/etc/network/interfaces" 2>/dev/null; then
+        ok "$env" "target /etc/network/interfaces sources interfaces.d"
+    else
+        bad "$env" "target /etc/network/interfaces lacks source /etc/network/interfaces.d directive"
+    fi
+    if [ -f "$hostenv" ]; then
+        local wifidrop="$root/etc/network/interfaces.d/zz-proxmox-wifi"
+        if [ -f "$wifidrop" ] && [ ! -L "$wifidrop" ] && [ "$(stat -c %a "$wifidrop")" = 600 ]; then
+            ok "$env" "host Wi-Fi drop-in present beside guest bridge (mode 600)"
+        else
+            bad "$env" "host Wi-Fi drop-in missing/wrong mode on Wi-Fi target: $wifidrop"
+        fi
+    fi
+    check_no_wifi_bridged "$env" "$root"
+}
+
 # --- Target root checks (installed system) ----------------------------------
 check_target_root() {
     local root=$1 env=target
     [ -d "$root" ] || { bad "$env" "target root not found: $root"; return; }
     local moddir="lib/modules/$KVER"
+    check_target_guestnet "$env" "$root"
     check_wl_module "$env" "$root/$moddir/updates/dkms/wl.ko" "target wl.ko"
     check_cfg80211 "$env" "$root" "$KVER" "$moddir"
     check_blacklist_file "$env" "$root/etc/modprobe.d/pve-broadcom-sta-wl.conf" "target modprobe blacklist"

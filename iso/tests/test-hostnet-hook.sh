@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Self-contained tests for T6 host-net live injection and for the installer
 # target-system hook (pwe-wifi-payload-apply.sh) delegating selected Wi-Fi
-# persistence to host-net. Uses synthetic installer/payload/target roots and
-# stub tools; no ISO, root, network or hardware required.
+# persistence to host-net and routed/NAT guest networking to guest-net (T7).
+# Uses synthetic installer/payload/target roots and stub tools; no ISO, root,
+# network or hardware required.
 
 set -u
 cd "$(dirname "$0")/.." || exit 1
@@ -221,16 +222,22 @@ printf 'insmod /lib/modules/$KVER/updates/dkms/wl.ko \n'
 EOF
 chmod 755 "$STUB/modinfo" "$STUB/depmod" "$STUB/modprobe"
 
-# Host-net live hook tree (installed by inject-hostnet-live.sh).
+# Host-net and guest-net live hook trees (installed by inject-*-live.sh).
 HOSTNET_LIVE="$TMP/hostnet-live"
 make_live_fixture "$HOSTNET_LIVE"
 "$INJECT" "$HOSTNET_LIVE" >/dev/null 2>&1 || bad "host-net live fixture injection failed"
 HOSTNET_HOOK="$HOSTNET_LIVE/usr/share/proxmox-wifi/host-net/bin/pwe-host-net-apply.sh"
 
+GUESTNET_LIVE="$TMP/guestnet-live"
+make_live_fixture "$GUESTNET_LIVE"
+bash "$ISO_DIR/inject-guestnet-live.sh" "$GUESTNET_LIVE" >/dev/null 2>&1 \
+    || bad "guest-net live fixture injection failed"
+GUESTNET_HOOK="$GUESTNET_LIVE/usr/share/proxmox-wifi/guest-net/bin/pwe-guest-net-apply.sh"
+
 run_payload_apply() {
     PATH="$STUB:$WPA_BIN:$PATH" PWE_HN_STATE_DIR="$STATE" PWE_HN_SYS_CLASS_NET="$SYS" \
         bash "$PAYLOAD_APPLY" --target-root "$TARGET" --payload-dir "$PAYLOAD" --allow-missing-packages \
-        --hostnet-hook "$HOSTNET_HOOK" --wifi-state-dir "$STATE"
+        --hostnet-hook "$HOSTNET_HOOK" --guestnet-hook "$GUESTNET_HOOK" --wifi-state-dir "$STATE"
 }
 
 # B1: Wi-Fi result selected -> hook installs payload AND persistent host config.
@@ -267,6 +274,30 @@ check "recover/verify units installed" "[[ -f '$TARGET/etc/systemd/system/proxmo
 check "recover/verify units enabled" "[[ -L '$TARGET/etc/systemd/system/multi-user.target.wants/proxmox-wifi-recover.service' && -L '$TARGET/etc/systemd/system/multi-user.target.wants/proxmox-wifi-verify.service' ]]"
 check "runtime recovery scripts installed" "[[ -x '$TARGET/usr/local/sbin/proxmox-wifi-recover' && -x '$TARGET/usr/local/sbin/proxmox-wifi-firstboot' && -x '$TARGET/usr/local/sbin/proxmox-wifi-repair' ]]"
 check "hook log records host-net apply" "grep -q 'applying persistent host Wi-Fi configuration' '$TMP/apply1.log'"
+check "hook log records guest-net apply" "grep -q 'applying routed/NAT guest networking' '$TMP/apply1.log'"
+# T7 guest-net results from the same target hook invocation.
+check "guest bridge dropin installed" "[[ -f '$TARGET/etc/network/interfaces.d/zz-proxmox-wifi-guests' && \$(stat -c %a '$TARGET/etc/network/interfaces.d/zz-proxmox-wifi-guests') == 644 ]]"
+check "guest bridge has bridge-ports none" "grep -qx '	bridge-ports none' '$TARGET/etc/network/interfaces.d/zz-proxmox-wifi-guests'"
+check "guest bridge address 10.10.10.1/24" "grep -qx '	address 10.10.10.1/24' '$TARGET/etc/network/interfaces.d/zz-proxmox-wifi-guests'"
+check "guest bridge dropin has no uplink ports" "! grep -Eq 'bridge[-_]ports[[:space:]]+.*(wl|wlan|eth)' '$TARGET/etc/network/interfaces.d/zz-proxmox-wifi-guests'"
+check "sysctl ip_forward drop-in installed" "grep -qx 'net.ipv4.ip_forward=1' '$TARGET/etc/sysctl.d/90-pve-wifi-guest-nat.conf'"
+check "guest.env bridge/cidr/dhcp" "grep -qx 'PWE_GUEST_BRIDGE=vmbr100' '$TARGET/etc/pve-wifi/guest.env' && grep -qx 'PWE_GUEST_CIDR=10.10.10.0/24' '$TARGET/etc/pve-wifi/guest.env' && grep -qx 'PWE_GUEST_DHCP=1' '$TARGET/etc/pve-wifi/guest.env'"
+check "guest.env dns from post-hostnet resolv.conf" "grep -qx 'PWE_GUEST_DNS=1.1.1.1' '$TARGET/etc/pve-wifi/guest.env' && grep -qx 'PWE_GUEST_DHCP_RANGE=10.10.10.100-10.10.10.200' '$TARGET/etc/pve-wifi/guest.env'"
+check "guest.env contains no secrets" "! grep -q 'sup3r-secret-passphrase' '$TARGET/etc/pve-wifi/guest.env'"
+check "guest NAT unit installed/enabled" "[[ -f '$TARGET/etc/systemd/system/proxmox-wifi-guestnat.service' && -L '$TARGET/etc/systemd/system/multi-user.target.wants/proxmox-wifi-guestnat.service' ]]"
+check "guest NAT unit ordered after T6 verify" "grep -q '^After=.*network-online.target' '$TARGET/etc/systemd/system/proxmox-wifi-guestnat.service' && grep -q '^After=.*proxmox-wifi-verify.service' '$TARGET/etc/systemd/system/proxmox-wifi-guestnat.service'"
+check "dedicated dnsmasq guest DHCP config installed" "[[ -f '$TARGET/etc/pve-wifi/dnsmasq-guests.conf' ]] && grep -qx 'interface=vmbr100' '$TARGET/etc/pve-wifi/dnsmasq-guests.conf' && grep -qx 'dhcp-range=10.10.10.100,10.10.10.200,12h' '$TARGET/etc/pve-wifi/dnsmasq-guests.conf' && grep -qx 'dhcp-option=option:dns-server,1.1.1.1' '$TARGET/etc/pve-wifi/dnsmasq-guests.conf'"
+check "guest DHCP unit installed/enabled (condition-skipped without dnsmasq)" "[[ -f '$TARGET/etc/systemd/system/proxmox-wifi-guestdhcp.service' && -L '$TARGET/etc/systemd/system/multi-user.target.wants/proxmox-wifi-guestdhcp.service' ]] && grep -qx 'ConditionPathExists=/usr/sbin/dnsmasq' '$TARGET/etc/systemd/system/proxmox-wifi-guestdhcp.service'"
+check "guest runtime payload installed" "[[ -x '$TARGET/usr/local/lib/proxmox-wifi/bin/pwe-guestnat-apply.sh' && -f '$TARGET/usr/local/lib/proxmox-wifi/lib/pwe-guestnet-common.sh' && -f '$TARGET/usr/local/lib/proxmox-wifi/templates/pve-wifi-guestnat.nft.tpl' ]]"
+check "guest provisioning introduces no Wi-Fi bridge" "! grep -Eq 'bridge[-_]ports[[:space:]]+.*(wl|wlan|eth0|wlx)' '$TARGET/etc/network/interfaces' '$TARGET/etc/network/interfaces.d/zz-proxmox-wifi-guests' && ! grep -q 'vmbr0' '$TARGET/etc/network/interfaces'"
+check "host web UI stanza preserved beside guest bridge" "grep -qx 'iface wlan0 inet static' '$TARGET/etc/network/interfaces.d/zz-proxmox-wifi' && [[ \$(stat -c %a '$TARGET/etc/network/interfaces.d/zz-proxmox-wifi') == 600 ]]"
+
+snapshot_tree "$TARGET" >"$TMP/hook-target-snap1"
+run_payload_apply >"$TMP/apply1b.log" 2>&1
+rc=$?
+snapshot_tree "$TARGET" >"$TMP/hook-target-snap2"
+check "second target hook run (host+guest) exits 0" "[[ $rc -eq 0 ]]"
+check "second target hook run is byte/mode/symlink identical" "cmp -s '$TMP/hook-target-snap1' '$TMP/hook-target-snap2'"
 
 # B2: no Wi-Fi result (Ethernet fallback / Ethernet-only) -> network untouched.
 init_b2() {
@@ -310,6 +341,7 @@ rc=$?
 check "target hook without Wi-Fi result exits 0" "[[ $rc -eq 0 ]]"
 check "no-result hook leaves interfaces+resolv.conf untouched" "[[ \$(sha256sum '$TARGET/etc/network/interfaces' '$TARGET/etc/resolv.conf' | sha256sum | cut -d' ' -f1) == '$NET_SHA' ]]"
 check "no-result hook creates no Wi-Fi drop-in/host.env/units" "[[ ! -e '$TARGET/etc/network/interfaces.d/zz-proxmox-wifi' && ! -e '$TARGET/etc/pve-wifi/host.env' && ! -e '$TARGET/etc/systemd/system/proxmox-wifi-recover.service' ]]"
+check "no-result hook creates no guest-net bridge/units/env" "[[ ! -e '$TARGET/etc/network/interfaces.d/zz-proxmox-wifi-guests' && ! -e '$TARGET/etc/pve-wifi/guest.env' && ! -e '$TARGET/etc/sysctl.d/90-pve-wifi-guest-nat.conf' && ! -e '$TARGET/etc/systemd/system/proxmox-wifi-guestnat.service' ]]"
 check "no-result hook logs untouched network configuration" "[[ \"\$OUT\" == *\"no Wi-Fi result\"* ]]"
 
 # B3: result exists but host-net hook is missing -> fail closed, no network edits.
@@ -317,11 +349,36 @@ init_b2
 NET_SHA=$(sha256sum "$TARGET/etc/network/interfaces" "$TARGET/etc/resolv.conf" | sha256sum | cut -d' ' -f1)
 PATH="$STUB:$WPA_BIN:$PATH" PWE_HN_STATE_DIR="$STATE" PWE_HN_SYS_CLASS_NET="$SYS" \
     bash "$PAYLOAD_APPLY" --target-root "$TARGET" --payload-dir "$PAYLOAD" --allow-missing-packages \
-    --hostnet-hook "$TMP/missing-hostnet-hook" --wifi-state-dir "$STATE" >"$TMP/apply3.log" 2>&1
+    --hostnet-hook "$TMP/missing-hostnet-hook" --guestnet-hook "$GUESTNET_HOOK" \
+    --wifi-state-dir "$STATE" >"$TMP/apply3.log" 2>&1
 rc=$?
 check "missing host-net hook with selected Wi-Fi fails closed" "[[ $rc -ne 0 ]]"
 check "missing hook leaves network config untouched" "[[ \$(sha256sum '$TARGET/etc/network/interfaces' '$TARGET/etc/resolv.conf' | sha256sum | cut -d' ' -f1) == '$NET_SHA' ]]"
 check "missing hook creates no Wi-Fi drop-in/host.env" "[[ ! -e '$TARGET/etc/network/interfaces.d/zz-proxmox-wifi' && ! -e '$TARGET/etc/pve-wifi/host.env' ]]"
+
+# B4: result exists but guest-net hook is missing -> fail closed before host-net writes.
+init_b2
+NET_SHA=$(sha256sum "$TARGET/etc/network/interfaces" "$TARGET/etc/resolv.conf" | sha256sum | cut -d' ' -f1)
+PATH="$STUB:$WPA_BIN:$PATH" PWE_HN_STATE_DIR="$STATE" PWE_HN_SYS_CLASS_NET="$SYS" \
+    bash "$PAYLOAD_APPLY" --target-root "$TARGET" --payload-dir "$PAYLOAD" --allow-missing-packages \
+    --hostnet-hook "$HOSTNET_HOOK" --guestnet-hook "$TMP/missing-guestnet-hook" \
+    --wifi-state-dir "$STATE" >"$TMP/apply4.log" 2>&1
+rc=$?
+check "missing guest-net hook with selected Wi-Fi fails closed" "[[ $rc -ne 0 && \"\$(cat '$TMP/apply4.log')\" == *\"guest-net provisioning hook is missing\"* ]]"
+check "missing guest-net hook leaves network config untouched" "[[ \$(sha256sum '$TARGET/etc/network/interfaces' '$TARGET/etc/resolv.conf' | sha256sum | cut -d' ' -f1) == '$NET_SHA' ]]"
+check "missing guest-net hook writes no host-net or guest-net files" "[[ ! -e '$TARGET/etc/network/interfaces.d/zz-proxmox-wifi' && ! -e '$TARGET/etc/pve-wifi/host.env' && ! -e '$TARGET/etc/network/interfaces.d/zz-proxmox-wifi-guests' && ! -e '$TARGET/etc/pve-wifi/guest.env' ]]"
+
+# B5: --guestnet-no-dhcp provisions static guest addressing only.
+init_b2
+PATH="$STUB:$WPA_BIN:$PATH" PWE_HN_STATE_DIR="$STATE" PWE_HN_SYS_CLASS_NET="$SYS" \
+    bash "$PAYLOAD_APPLY" --target-root "$TARGET" --payload-dir "$PAYLOAD" --allow-missing-packages \
+    --hostnet-hook "$HOSTNET_HOOK" --guestnet-hook "$GUESTNET_HOOK" \
+    --guestnet-no-dhcp --wifi-state-dir "$STATE" >"$TMP/apply5.log" 2>&1
+rc=$?
+check "--guestnet-no-dhcp hook run exits 0" "[[ $rc -eq 0 ]]"
+check "--guestnet-no-dhcp writes guest.env dhcp=0" "grep -qx 'PWE_GUEST_DHCP=0' '$TARGET/etc/pve-wifi/guest.env'"
+check "--guestnet-no-dhcp omits dnsmasq config/unit" "[[ ! -e '$TARGET/etc/pve-wifi/dnsmasq-guests.conf' && ! -e '$TARGET/etc/systemd/system/proxmox-wifi-guestdhcp.service' ]]"
+check "--guestnet-no-dhcp still installs guest NAT unit" "[[ -f '$TARGET/etc/systemd/system/proxmox-wifi-guestnat.service' ]]"
 
 echo
 echo "passed: $PASS"

@@ -1,0 +1,33 @@
+[Unit]
+# Proxmox Wi-Fi Edition guest DHCP (dedicated dnsmasq instance, T7).
+# Isolated from /etc/dnsmasq.conf and /etc/dnsmasq.d so PVE/SDN dnsmasq
+# configuration is never modified. Condition-skipped when dnsmasq-base/dnsmasq
+# is not installed on the target; DHCP then becomes active as soon as
+# /usr/sbin/dnsmasq exists (boot or 'systemctl start proxmox-wifi-guestdhcp').
+Description=Proxmox Wi-Fi Edition guest DHCP (dedicated dnsmasq)
+Documentation=file:///usr/local/lib/proxmox-wifi/README-guest-net.md
+After=network-online.target networking.service proxmox-wifi-guestnat.service
+Wants=network-online.target
+ConditionPathExists=/usr/sbin/dnsmasq
+ConditionPathExists=/etc/pve-wifi/guest.env
+ConditionPathExists=/etc/pve-wifi/dnsmasq-guests.conf
+
+[Service]
+# Run unprivileged as the dnsmasq package user with only the capabilities
+# needed by dnsmasq for DHCP (UDP/67 bind, AF_PACKET/interface setup); pid and
+# lease files live in a private systemd runtime directory; logs go to journald.
+Type=simple
+User=dnsmasq
+Group=nogroup
+RuntimeDirectory=proxmox-wifi-guestdhcp
+RuntimeDirectoryMode=0750
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_RAW CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_RAW CAP_NET_ADMIN
+NoNewPrivileges=true
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/etc/pve-wifi/dnsmasq-guests.conf --pid-file=/run/proxmox-wifi-guestdhcp/dnsmasq.pid --dhcp-leasefile=/run/proxmox-wifi-guestdhcp/dnsmasq.leases --log-facility=-
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGTERM
+
+[Install]
+WantedBy=multi-user.target

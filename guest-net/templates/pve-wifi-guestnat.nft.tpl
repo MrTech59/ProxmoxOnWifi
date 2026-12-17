@@ -9,7 +9,8 @@
 #     match is added to the masquerade rule (see pwe-guestnat-apply.sh).
 #   * The forward chain is default-accept; the explicit rules exist for
 #     clarity and counters. Guest->guest traffic stays on the bridge and
-#     never traverses these hooks.
+#     never traverses these hooks. The table name is distinct from PVE's
+#     'pve-firewall' table and never edits Proxmox firewall rules.
 
 table inet __NFT_TABLE__ {
 	chain forward {

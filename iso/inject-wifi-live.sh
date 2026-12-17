@@ -15,6 +15,8 @@
 #     the conditional proxinstall 'wifi' step) via inject-wifi-installer.sh
 #   - the T6 host Wi-Fi persistence payload (host-net apply/recover/firstboot/
 #     repair, units and templates) via inject-hostnet-live.sh
+#   - the T7 routed/NAT guest networking payload (guest-net bridge/NAT/DHCP
+#     provisioning and runtime scripts/templates) via inject-guestnet-live.sh
 #
 # The initramfs is intentionally not modified: wl is loaded after
 # switch_root from this overlay (manifest deployment.initramfs.required=false).
@@ -147,14 +149,19 @@ bash "$SCRIPT_DIR/inject-wifi-installer.sh" "$ROOT" \
 bash "$SCRIPT_DIR/inject-hostnet-live.sh" "$ROOT" \
     || pwe_die "failed to inject the host Wi-Fi persistence payload"
 
-# --- 6. Fail-closed verification of the injected installer tree -------------
+# --- 6. Routed/NAT guest networking payload (T7) ----------------------------
+bash "$SCRIPT_DIR/inject-guestnet-live.sh" "$ROOT" \
+    || pwe_die "failed to inject the guest-net routed/NAT payload"
+
+# --- 7. Fail-closed verification of the injected installer tree -------------
 bash "$SCRIPT_DIR/verify-wifi-payload.sh" --manifest "$MANIFEST" --payload "$PAYLOAD" --installer-root "$ROOT" \
     || pwe_die "verification of injected installer tree failed"
 
-echo "Injected T4 Wi-Fi payload, T5 installer stage and T6 host persistence into $ROOT"
+echo "Injected T4 Wi-Fi payload, T5 installer stage, T6 host persistence and T7 guest NAT into $ROOT"
 echo "  kernel: $KVER"
 echo "  live files: $(wc -l <"$PAYLOAD/payload-files.tsv") payload entries"
 echo "  Install.pm hook: installed"
 echo "  Wi-Fi installer stage: installed (conditional wifi step before ipconf)"
 echo "  host Wi-Fi persistence: installed (invoked by the target hook when a Wi-Fi result exists)"
+echo "  guest routed/NAT networking: installed (vmbr100, forwarding, nft/iptables NAT, dnsmasq DHCP)"
 echo "  initramfs: unchanged (wl loads from pve-installer overlay after switch_root)"
