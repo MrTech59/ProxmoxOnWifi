@@ -20,14 +20,23 @@
 #   - regenerates target depmod metadata (wl.ko -> cfg80211.ko, PCI alias wl)
 #   - when the target dpkg database is present (default), requires the seven
 #     pinned Wi-Fi packages to be installed at the exact manifest versions
+#   - when a successful Wi-Fi connection result exists in the state directory
+#     (default /run/proxmox-wifi/result.env), delegates persistent host
+#     network configuration to the T6 host-net apply hook
+#     (/usr/share/proxmox-wifi/host-net/bin/pwe-host-net-apply.sh): interfaces.d
+#     Wi-Fi stanza (mode 0600), safe /etc/network/interfaces rewrite, .link
+#     naming, DNS, recovery/verify systemd units. Without a Wi-Fi result
+#     (Ethernet-only/fallback install) the network configuration is untouched.
 #
-# It never edits /etc/network/interfaces, /etc/network/interfaces.d/*,
-# /etc/resolv.conf or any other networking configuration. Existing files with
-# unexpected content are never overwritten: the hook fails closed instead.
+# This hook itself never edits /etc/network/interfaces, /etc/network/interfaces.d/*,
+# /etc/resolv.conf or any other networking configuration; that is exclusively
+# the host-net persistence hook's job. Existing files with unexpected content
+# are never overwritten: both hooks fail closed instead.
 #
 # Usage:
 #   pwe-wifi-payload-apply.sh [--target-root DIR] [--live-root DIR]
 #                             [--payload-dir DIR] [--payload-env FILE]
+#                             [--hostnet-hook FILE] [--wifi-state-dir DIR]
 #                             [--allow-missing-packages] [--help]
 
 set -Eeuo pipefail
@@ -39,6 +48,8 @@ LIVE_ROOT=/
 PAYLOAD_DIR=''
 PAYLOAD_ENV=''
 ALLOW_MISSING_PACKAGES=0
+HOSTNET_HOOK=${PWE_HOSTNET_HOOK:-/usr/share/proxmox-wifi/host-net/bin/pwe-host-net-apply.sh}
+WIFI_STATE_DIR=${PWE_WIFI_STATE_DIR:-/run/proxmox-wifi}
 ENV_REL_DEFAULT=usr/share/proxmox-wifi/share/pwe-wifi-payload.env
 
 usage() {
@@ -51,6 +62,10 @@ Options:
                              (expects <dir>/live-files/ and <dir>/wl.ko).
   --payload-env FILE         Generated payload env file (default: from --payload-dir or
                              <live-root>/usr/share/proxmox-wifi/share/pwe-wifi-payload.env).
+  --hostnet-hook FILE        T6 host-net persistence hook invoked when a Wi-Fi result
+                             exists (default: /usr/share/proxmox-wifi/host-net/bin/
+                             pwe-host-net-apply.sh).
+  --wifi-state-dir DIR       Live Wi-Fi result state directory (default: /run/proxmox-wifi).
   --allow-missing-packages   Do not require the seven Wi-Fi packages in the target dpkg
                              database (for file-level recovery/tests).
   --help                     Show this help.
@@ -72,6 +87,8 @@ while (($#)); do
         --live-root) LIVE_ROOT=$2; shift 2 ;;
         --payload-dir) PAYLOAD_DIR=$2; shift 2 ;;
         --payload-env) PAYLOAD_ENV=$2; shift 2 ;;
+        --hostnet-hook) HOSTNET_HOOK=$2; shift 2 ;;
+        --wifi-state-dir) WIFI_STATE_DIR=$2; shift 2 ;;
         --allow-missing-packages) ALLOW_MISSING_PACKAGES=1; shift ;;
         --help|-h) usage; exit 0 ;;
         *) die "unknown option '$1' (use --help)" ;;
@@ -352,4 +369,14 @@ if [ -n "$MODPROBE_BIN" ]; then
         || die "modprobe dependency output lacks updates/dkms/wl.ko"
 fi
 
-log "target Wi-Fi payload verified: kernel=$PWE_KVER wl.ko=$PWE_WL_KO_SHA256 (network configuration untouched)"
+# --- 8. Persistent host Wi-Fi networking (T6) --------------------------------
+if [ -r "$WIFI_STATE_DIR/result.env" ]; then
+    [ -x "$HOSTNET_HOOK" ] \
+        || die "Wi-Fi result exists in $WIFI_STATE_DIR but the host-net persistence hook is missing: $HOSTNET_HOOK"
+    log "applying persistent host Wi-Fi configuration from $WIFI_STATE_DIR"
+    "$HOSTNET_HOOK" --target-root "$TARGET_ROOT" --state-dir "$WIFI_STATE_DIR" \
+        || die "host Wi-Fi persistence apply failed"
+    log "target Wi-Fi payload verified and persistent host Wi-Fi configuration applied: kernel=$PWE_KVER wl.ko=$PWE_WL_KO_SHA256"
+else
+    log "target Wi-Fi payload verified: kernel=$PWE_KVER wl.ko=$PWE_WL_KO_SHA256 (no Wi-Fi result in $WIFI_STATE_DIR; network configuration untouched)"
+fi

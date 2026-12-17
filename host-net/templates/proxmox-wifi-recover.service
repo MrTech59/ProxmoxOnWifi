@@ -1,0 +1,18 @@
+[Unit]
+Description=Proxmox Wi-Fi Edition: retry host wireless association/DHCP at boot
+Documentation=file:///usr/local/lib/proxmox-wifi/README-host-net.md
+After=networking.service
+Wants=networking.service
+Before=proxmox-wifi-verify.service
+ConditionPathExists=/etc/pve-wifi/host.env
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/proxmox-wifi-recover
+TimeoutStartSec=180
+# Exit 1 is a recorded recovery failure (never a failed boot unit); the
+# result is written to /run/proxmox-wifi/recover-status.env and the journal.
+SuccessExitStatus=0 1 2
+
+[Install]
+WantedBy=multi-user.target

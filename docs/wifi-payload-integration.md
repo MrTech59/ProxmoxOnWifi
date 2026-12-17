@@ -14,7 +14,7 @@
 | Live initramfs (`/boot/initrd.img`) | **Unchanged** | Manifest `deployment.initramfs.required=false`; `wl` loads after `switch_root` from the overlay. Verification rejects a partial initramfs wireless injection |
 | Installer core (`Proxmox/Install.pm`) | One hook call after package configure in `extract_data()` | Makes all frontends (GUI, TUI, auto) run the installed-system payload hook while `/target` is mounted |
 | Target package pool (`/proxmox/packages`) | Seven pinned `.deb` files + seven `Packages` stanzas | `extract_data()` installs the pool with `dpkg --force-depends --no-triggers`; the mirror under `dists/trixie` is intentionally untouched (not configured in target apt sources) |
-| Installed target | `wl.ko`, `/etc/modprobe.d/pve-broadcom-sta-wl.conf`, `/etc/modules-load.d/pve-broadcom-sta-wl.conf`, `wireless-regdb` files via alternatives, tools/libs, wpasupplicant ifupdown hooks | `pve-broadcom-sta-wl` postinst runs `depmod`; `wireless-regdb` postinst registers `update-alternatives`; hook verifies/repairs missing owned files and never touches network configuration |
+| Installed target | `wl.ko`, `/etc/modprobe.d/pve-broadcom-sta-wl.conf`, `/etc/modules-load.d/pve-broadcom-sta-wl.conf`, `wireless-regdb` files via alternatives, tools/libs, wpasupplicant ifupdown hooks | `pve-broadcom-sta-wl` postinst runs `depmod`; `wireless-regdb` postinst registers `update-alternatives`; the T4 hook verifies/repairs missing owned files and itself never touches network configuration. The T6 extension of this hook delegates selected Wi-Fi persistence to `host-net` when `/run/proxmox-wifi/result.env` exists (`docs/wifi-host-networking.md`). |
 | Boot chain / signed shim / GRUB / kernel / `/boot/initrd.img` | **Unchanged** | Out of scope for T4; T8 repacks with T2's xorriso/squashfs parameters |
 
 Licensing (`docs/wifi-driver.md` §8): `pve-broadcom-sta-wl` contains proprietary Broadcom `wl` code and embedded firmware. It is built locally, kept in ignored scratch and **must not be committed or published** without legal review; the hook, scripts, manifest, docs and redistributable Debian packages contain no Broadcom binary.
@@ -27,7 +27,7 @@ Licensing (`docs/wifi-driver.md` §8): `pve-broadcom-sta-wl` contains proprietar
 | `iso/build-wifi-payload.sh` | Builds a reproducible payload tree from the T3 manifest: verifies kernel headers config, reuses/builds pinned `wl.ko` + local `.deb` via `drivers/broadcom-wl/build-wl.sh`, downloads and verifies the seven packages, stages live files + hook + generated env + `Packages.stanzas` + `SHA256SUMS` |
 | `iso/inject-wifi-live.sh` | Idempotently injects the payload into an extracted `pve-installer.squashfs` tree via `inject-wl-installer.sh`, copies live files/symlinks, applies the `Install.pm` hook patch, then runs fail-closed verification |
 | `iso/inject-wifi-target-pool.sh` | Idempotently copies the seven `.deb`s into `<iso-tree>/proxmox/packages` and updates `Packages` atomically (preserves existing stanzas; fails closed on conflicting version/SHA) |
-| `iso/payload/pwe-wifi-payload-apply.sh` | Installed-system hook staged into the live overlay; verifies/installs target module, blacklist, autoload rule, regulatory DB links, tools/libs and depmod metadata; preserves network configuration; fails closed on conflict/missing cfg80211/missing packages |
+| `iso/payload/pwe-wifi-payload-apply.sh` | Installed-system hook staged into the live overlay; verifies/installs target module, blacklist, autoload rule, regulatory DB links, tools/libs and depmod metadata; fails closed on conflict/missing cfg80211/missing packages. T6 adds a final step: when `<wifi-state-dir>/result.env` exists it invokes the injected `host-net/bin/pwe-host-net-apply.sh`; without a result (Ethernet fallback) network configuration is untouched |
 | `iso/patches/install-pm-wifi-payload-hook.patch` | Minimal unified diff against `usr/share/perl5/Proxmox/Install.pm` calling the hook after `dpkg --force-confold --configure -a` |
 | `iso/verify-wifi-payload.sh` | Independent pass/fail verifier with `--payload`, `--installer-root`, `--live-root`, `--target-root`, `--initrd-root`, `--iso-tree`; exits non-zero on any FAIL |
 | `iso/tests/test-wifi-payload.sh` | Self-contained component test (stub tools, synthetic target root): hook install/idempotency/repair/conflict/kernel-missing/driver-missing/package registration and entry-point failure behavior; wired into `tests/run-component-tests.sh` |
@@ -108,7 +108,8 @@ At install time, `extract_data()` installs every `/proxmox/packages/*.deb` (no a
 5. Installs missing Wi-Fi tools/shared libraries listed in the generated env from the live overlay/payload; verifies existing content by SHA-256 and symlink target.
 6. With the default (no flag), requires all seven packages to be registered in `/target/var/lib/dpkg/status` as `install ok installed` at the exact manifest versions. `--allow-missing-packages` is only for file-level recovery/tests.
 7. Runs `depmod -b /target 7.0.14-30-pve` and requires `modules.dep` (`updates/dkms/wl.ko: … cfg80211.ko`), `modules.alias` (`alias pci:v*d*sv*sd*bc02sc80i* wl`), and `modprobe -d /target -S 7.0.14-30-pve --show-depends wl` to resolve `cfg80211.ko` then `wl.ko`.
-8. Never reads/writes `/etc/network/interfaces`, `/etc/network/interfaces.d/*`, `/etc/resolv.conf` or systemd networking units; those remain owned by stock Proxmox and T5/T6 persistence.
+8. **T4 hook itself never reads/writes** `/etc/network/interfaces`, `/etc/network/interfaces.d/*`, `/etc/resolv.conf` or systemd networking units. T4's test fixture therefore verifies those files stay untouched when no Wi-Fi result exists. T6 adds step 9:
+9. If `<wifi-state-dir>/result.env` exists (default `/run/proxmox-wifi/result.env`, written only by the T5 GUI Wi-Fi stage), invokes `/usr/share/proxmox-wifi/host-net/bin/pwe-host-net-apply.sh --target-root <targetdir> --state-dir <dir>` (injected by `iso/inject-hostnet-live.sh`). The host-net apply validates and renders everything first and fails closed; its outputs are the mode-0600 `interfaces.d/zz-proxmox-wifi`, the targeted Wi-Fi/bridge rewrite of `/etc/network/interfaces`, `.link`/stock-pin reconciliation, DNS, recovery/verify systemd units and runtime tools (`docs/wifi-host-networking.md`). With no result, the hook logs and leaves networking untouched. Missing host-net hook with an existing result aborts the install.
 
 Installed layout after a stock install with this payload: `/lib/modules/7.0.14-30-pve/updates/dkms/wl.ko`, `/etc/modprobe.d/pve-broadcom-sta-wl.conf`, `/etc/modules-load.d/pve-broadcom-sta-wl.conf`, `/lib/firmware/regulatory.db{,.p7s}` -> Debian variant, `/usr/sbin/{iw,rfkill,wpa_supplicant,wpa_cli,wpa_action}`, `/usr/bin/wpa_passphrase`, `/usr/lib/x86_64-linux-gnu/{libnl-*,libpcsclite*}`, wpasupplicant's `/etc/wpa_supplicant/*.sh` and `/etc/network/if-*.d/wpasupplicant` symlinks, and `/usr/share/doc/pve-broadcom-sta-wl/copyright` (full Broadcom agreement).
 
@@ -141,6 +142,8 @@ unsquashfs -no-progress -d "$WORK/base-sqfs" "$WORK/pve-base.squashfs"
 mkdir -p "$WORK/initrd-root"
 (cd "$WORK/initrd-root" && zstd -dc "$WORK/initrd.img" | cpio -idm --no-absolute-filenames)
 sudo bash iso/inject-wifi-live.sh "$WORK/installer-sqfs" /var/tmp/pwe-wifi-payload/payload
+#   T4 payload + Install.pm hook + T5 stage + T6 host-net injection, then verify.
+#   The payload must be rebuilt from current sources so its hook contains the T6 call.
 
 # 4. Add the seven target packages to the ISO package pool and Packages index
 bash iso/inject-wifi-target-pool.sh "$ISO_TREE" /var/tmp/pwe-wifi-payload/payload
@@ -198,7 +201,7 @@ All runs below used the verified official ISO/squashfs payloads, pinned packages
 | Negative build tests | Missing driver artifacts (`--no-driver-build`) exit 1 with expected SHA/negative message; kernel release mismatch exit 1 ("incompatible kernel headers"); tampered regulatory SHA exit 1 ("SHA-256 mismatch"); injection on a tree without kernel modules exit 1 |
 | Initramfs policy | Extracted official `initrd.img`: 2 passed / 0 failed (no wl.ko/cfg80211/regulatory.db; `initramfs.required=false`) |
 | Target pool injection | 7 debs copied, `Packages` 554 -> 561; second run 7 present/0 copied and `Packages` SHA-256 identical; `--iso-tree` verification 44 passed / 0 failed; no conflicting Debian firmware packages |
-| Component tests | `bash tests/run-component-tests.sh`: `iso/tests/test-wifi-payload.sh` 32 passed / 0 failed plus existing suites (installer/wifi 21, host-net 68, guest-net 82) |
+| Component tests | `bash tests/run-component-tests.sh`: `iso/tests/test-wifi-payload.sh` 32 passed / 0 failed plus existing suites (installer/wifi 21, host-net 68, guest-net 82) — T4-era counts; T6 updates host-net and adds `iso/tests/test-hostnet-hook.sh`, see `docs/wifi-host-networking.md` §9 for current counts |
 | Static checks | `bash -n` all scripts; `shellcheck -S warning -x` on all new ISO scripts exits 0 |
 
 ### Verified gaps / limitations

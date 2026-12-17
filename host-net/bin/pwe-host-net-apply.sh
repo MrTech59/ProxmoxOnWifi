@@ -1,26 +1,47 @@
 #!/usr/bin/env bash
-# pwe-host-net-apply — write persistent host wireless configuration.
+# pwe-host-net-apply — write persistent host wireless configuration (T6).
 #
-# Runs inside the installer environment after extract_data() (via the
-# proxinstall hostnet hook patch) with --target-root /target, and can also
-# be re-run manually on an installed host with --target-root /.
+# Runs in the live installer environment from pwe-wifi-payload-apply.sh
+# (Proxmox::Install::extract_data() hook) after target packages are configured
+# and /etc/network/interfaces + /etc/resolv.conf have been generated, or
+# manually against /target or an installed host root:
 #
-# What it installs into the target root:
-#   /etc/network/interfaces.d/zz-proxmox-wifi   (non-mgmt Wi-Fi only, mode 600)
-#   /etc/network/interfaces                    (mgmt Wi-Fi: stanza rewrite)
-#   /etc/systemd/network/10-proxmox-wifi.link  (stable name, e.g. wlan0)
-#   /etc/pve-wifi/host.env                     (non-secret metadata for T6)
-#   /etc/pve-wifi/dns-from-dhcp                (only with --dhcp-dns)
-#   /etc/dhcp/dhclient-exit-hooks.d/proxmox-wifi
-#   /etc/systemd/system/proxmox-wifi-verify.service (+ wants symlink)
-#   /usr/local/lib/proxmox-wifi/{bin,lib,templates}  (repair + firstboot)
+#   pwe-host-net-apply.sh --target-root /target [--state-dir /run/proxmox-wifi]
+#
+# Inputs:
+#   <state-dir>/result.env  successful Wi-Fi connection (status=connected,
+#                           interface, ssid, method dhcp|static, ip, prefix,
+#                           gateway, dns)
+#   <state-dir>/psk         WPA2 passphrase for secured networks (mode 0600;
+#                           absent for open networks)
+#
+# What it writes into the target root:
+#   /etc/network/interfaces.d/zz-proxmox-wifi          (0600, Wi-Fi stanza)
+#   /etc/network/interfaces                            (only Wi-Fi/bridge stanzas
+#                                                       belonging to Wi-Fi are
+#                                                       rewritten; everything else
+#                                                       is preserved)
+#   /etc/systemd/network/10-proxmox-wifi.link          (0644, stable name;
+#                                                       skipped when PVE's own
+#                                                       50-pmx-*.link pins the MAC)
+#   /etc/pve-wifi/host.env                             (0644, non-secret)
+#   /etc/resolv.conf (+ /etc/resolv.conf.pve-static)   (Wi-Fi management DNS)
+#   /etc/pve-wifi/dns-from-dhcp                        (DHCP DNS opt-in marker)
+#   /etc/dhcp/dhclient-exit-hooks.d/proxmox-wifi       (0755, DHCP method)
+#   /usr/local/lib/proxmox-wifi/{bin,lib,templates}    (runtime recovery/repair)
+#   /usr/local/sbin/proxmox-wifi-{recover,firstboot,repair}
+#   /etc/systemd/system/proxmox-wifi-{recover,verify}.service (+ wants links)
+#
+# Failure behavior: all inputs are validated and rendered before any target
+# file is changed; unexpected/conflicting files abort the apply. Re-running is
+# idempotent and produces byte-identical owned files (no timestamps).
 #
 # Usage:
-#   pwe-host-net-apply.sh --target-root /target [--state-dir DIR]
-#                         [--dhcp-dns] [--canon-name wlan0]
+#   pwe-host-net-apply.sh --target-root DIR [--state-dir DIR]
+#                         [--canon-name NAME] [--dhcp-dns] [--help]
 
 set -Eeuo pipefail
-umask 077
+umask 022
 
 SELF=$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")
 PWE_HN_HOME=$(cd -- "$(dirname -- "$SELF")/.." && pwd)
@@ -33,13 +54,13 @@ CANON_NAME=''
 DHCP_DNS=0
 
 usage() {
-    sed -n '2,20p' "$0"
+    sed -n '2,/^$/p' "$0"
     cat <<'EOF'
 Options:
-  --target-root DIR   Target filesystem root (default: /target).
+  --target-root DIR   Target filesystem root (default: /target; use / on an installed host).
   --state-dir DIR     Installer Wi-Fi state dir (default: /run/proxmox-wifi).
-  --canon-name NAME   Force canonical interface name (default: auto wlanN).
-  --dhcp-dns          Let the Wi-Fi DHCP lease manage /etc/resolv.conf.
+  --canon-name NAME   Force canonical interface name when no PVE pin exists (default: auto wlanN).
+  --dhcp-dns          Let the Wi-Fi DHCP lease manage /etc/resolv.conf for an uplink role too.
   --help              Show this help.
 EOF
 }
@@ -63,22 +84,36 @@ export PWE_HN_LIB="$PWE_HN_HOME"
     hn_die "target root '$TARGET_ROOT' does not exist"
     exit 1
 }
-[[ -f "$TARGET_ROOT/etc/network/interfaces" ]] || {
-    hn_die "$TARGET_ROOT/etc/network/interfaces not found; run after the installer generates it"
+IFACES_FILE="$TARGET_ROOT/etc/network/interfaces"
+[[ -f "$IFACES_FILE" ]] || {
+    hn_die "$IFACES_FILE not found; run after the installer generates it"
+    exit 1
+}
+[[ -f "$PWE_HN_HOME/lib/pwe-hostnet-interfaces.pl" ]] || {
+    hn_die "interface rewrite helper missing under $PWE_HN_HOME/lib"
     exit 1
 }
 
+# --- 1. Load and validate the selected Wi-Fi connection ---------------------
 hn_load_result || exit 1
 
+# shellcheck disable=SC2154 # fields loaded by hn_load_result from result.env
 IFACE_KERNEL=$interface
+# shellcheck disable=SC2154
 SSID=$ssid
+# shellcheck disable=SC2154
 METHOD=$method
-IPADDR=$ip
-PREFIX=$prefix
-GATEWAY=$gateway
-DNS=$dns
+# shellcheck disable=SC2154
+IPADDR=${ip:-}
+# shellcheck disable=SC2154
+PREFIX=${prefix:-}
+# shellcheck disable=SC2154
+GATEWAY=${gateway:-}
+# shellcheck disable=SC2154
+DNS=${dns:-}
 
-# Open-network detection: no PSK file was written for open networks.
+# Open-network detection: the Wi-Fi stage writes a PSK file only for secured
+# networks (WPA2-PSK). After disconnect/failed connect neither file exists.
 PSK=''
 OPEN=0
 if [[ -r "$STATE_DIR/psk" ]]; then
@@ -87,7 +122,6 @@ else
     OPEN=1
 fi
 
-# Validate again explicitly; result.env was machine-written but be safe.
 hn_validate_iface "$IFACE_KERNEL" || { hn_die "invalid interface '$IFACE_KERNEL'"; exit 2; }
 hn_validate_ssid "$SSID" || { hn_die "invalid SSID"; exit 2; }
 if [[ "$OPEN" == 0 ]]; then
@@ -96,262 +130,307 @@ fi
 if [[ "$METHOD" == static ]]; then
     hn_validate_cidr "${IPADDR}/${PREFIX:-24}" || { hn_die "invalid static CIDR in result"; exit 2; }
     [[ -z "$GATEWAY" ]] || hn_validate_ipv4 "$GATEWAY" || { hn_die "invalid gateway"; exit 2; }
-    hn_validate_dns_list "$DNS" || { hn_die "invalid DNS list"; exit 2; }
+else
+    [[ -z "$GATEWAY" ]] || hn_validate_ipv4 "$GATEWAY" || { hn_die "invalid gateway"; exit 2; }
+    [[ -z "$IPADDR" ]] || hn_validate_ipv4 "$IPADDR" || { hn_die "invalid DHCP result address"; exit 2; }
+fi
+if ! DNS_NORM=$(hn_normalize_dns_csv "$DNS"); then
+    hn_die "invalid DNS list in result"
+    exit 2
 fi
 
-MAC=$(hn_result_mac "$IFACE_KERNEL") || {
-    hn_warn "could not determine MAC for $IFACE_KERNEL; .link pinning will be skipped"
-    MAC=''
-}
-
-# --- canonical name ---------------------------------------------------------
-# Idempotency: if a previous apply already pinned this MAC to a name, reuse it.
-EXISTING_LINK="$TARGET_ROOT/etc/systemd/network/10-proxmox-wifi.link"
-if [[ -z "$CANON_NAME" && -n "$MAC" && -f "$EXISTING_LINK" ]]; then
-    LINK_MAC=$(awk -F= '/^MACAddress=/{gsub(/[ \t]/,"",$2); print $2; exit}' "$EXISTING_LINK")
-    LINK_NAME=$(awk -F= '/^Name=/{gsub(/[ \t]/,"",$2); print $2; exit}' "$EXISTING_LINK")
-    if [[ "$LINK_MAC" == "$MAC" && -n "$LINK_NAME" ]]; then
-        CANON_NAME=$LINK_NAME
+# --- 2. Preflight: target package and destination sanity --------------------
+if [[ -f "$TARGET_ROOT/var/lib/dpkg/status" ]]; then
+    if ! grep -A20 '^Package: wpasupplicant$' "$TARGET_ROOT/var/lib/dpkg/status" |
+        grep -q '^Status: install ok installed'; then
+        hn_die "wpasupplicant is not installed on the target; its ifupdown hook is required for wpa-* options"
+        exit 1
     fi
 fi
-if [[ -n "$CANON_NAME" ]]; then
-    hn_validate_iface "$CANON_NAME" || { hn_die "invalid --canon-name '$CANON_NAME'"; exit 2; }
+
+DROPIN_DIR="$TARGET_ROOT/etc/network/interfaces.d"
+DROPIN="$DROPIN_DIR/zz-proxmox-wifi"
+if [[ -e "$DROPIN" || -L "$DROPIN" ]]; then
+    [[ -f "$DROPIN" && ! -L "$DROPIN" ]] || { hn_die "conflicting non-regular file at $DROPIN"; exit 1; }
+    grep -q '^# Proxmox Wi-Fi Edition persistent wireless configuration' "$DROPIN" \
+        || { hn_die "existing $DROPIN is not a Proxmox Wi-Fi Edition drop-in; refusing to overwrite"; exit 1; }
+fi
+
+OUR_LINK="$TARGET_ROOT/etc/systemd/network/10-proxmox-wifi.link"
+if [[ -e "$OUR_LINK" || -L "$OUR_LINK" ]]; then
+    [[ -f "$OUR_LINK" && ! -L "$OUR_LINK" ]] || { hn_die "conflicting non-regular file at $OUR_LINK"; exit 1; }
+    grep -q '^# Proxmox Wi-Fi Edition: stable wireless interface name' "$OUR_LINK" \
+        || { hn_die "existing $OUR_LINK was not generated by Proxmox Wi-Fi Edition; refusing to overwrite"; exit 1; }
+fi
+
+HOSTENV_TARGET="$TARGET_ROOT$PWE_HN_HOSTENV"
+if [[ -e "$HOSTENV_TARGET" || -L "$HOSTENV_TARGET" ]]; then
+    [[ -f "$HOSTENV_TARGET" && ! -L "$HOSTENV_TARGET" ]] \
+        || { hn_die "conflicting non-regular file at $HOSTENV_TARGET"; exit 1; }
+fi
+
+for linkspec in \
+    "$TARGET_ROOT/etc/systemd/system/multi-user.target.wants/proxmox-wifi-recover.service" \
+    "$TARGET_ROOT/etc/systemd/system/multi-user.target.wants/proxmox-wifi-verify.service" \
+    "$TARGET_ROOT/usr/local/sbin/proxmox-wifi-recover" \
+    "$TARGET_ROOT/usr/local/sbin/proxmox-wifi-firstboot" \
+    "$TARGET_ROOT/usr/local/sbin/proxmox-wifi-repair"; do
+    if [[ -d "$linkspec" && ! -L "$linkspec" ]]; then
+        hn_die "destination is a directory where a symlink is expected: $linkspec"
+        exit 1
+    fi
+done
+
+# --- 3. Interface identity: kernel name, MAC, stock PVE pin, canonical name --
+PRIOR_ROLE=''
+PRIOR_MAC=''
+PRIOR_IFACE=''
+PRIOR_KERNEL=''
+if [[ -f "$HOSTENV_TARGET" ]]; then
+    prior_vals=$(
+        # shellcheck disable=SC1090
+        ( set +u; . "$HOSTENV_TARGET" 2>/dev/null || true
+          printf '%s\t%s\t%s\t%s\n' "${PWE_WIFI_ROLE:-}" "${PWE_WIFI_MAC:-}" "${PWE_WIFI_IFACE:-}" "${PWE_WIFI_KERNEL_NAME:-}" )
+    )
+    IFS=$'\t' read -r PRIOR_ROLE PRIOR_MAC PRIOR_IFACE PRIOR_KERNEL <<<"$prior_vals" || true
+fi
+
+MAC=''
+if MAC=$(hn_result_mac "$IFACE_KERNEL"); then
+    :
 else
-    CANON_NAME=$(hn_choose_canon_name "$TARGET_ROOT" "$IFACE_KERNEL") || exit 1
+    MAC=''
+fi
+if [[ -z "$MAC" && -n "$PRIOR_MAC" && "$PRIOR_KERNEL" == "$IFACE_KERNEL" ]]; then
+    if [[ "$PRIOR_MAC" =~ ^([0-9a-f]{2}:){5}[0-9a-f]{2}$ ]]; then
+        MAC=$PRIOR_MAC
+    fi
+fi
+[[ -n "$MAC" ]] || {
+    hn_die "cannot determine the wireless MAC address for $IFACE_KERNEL; cannot pin a stable interface name"
+    exit 1
+}
+
+STOCK_PIN=''
+if STOCK_PIN=$(hn_stock_pin_name "$TARGET_ROOT" "$MAC"); then
+    hn_validate_iface "$STOCK_PIN" || { hn_die "stock PVE pin name '$STOCK_PIN' is invalid"; exit 1; }
+    if [[ -n "$CANON_NAME" && "$CANON_NAME" != "$STOCK_PIN" ]]; then
+        hn_die "--canon-name '$CANON_NAME' conflicts with the existing PVE pin '$STOCK_PIN' for MAC $MAC"
+        exit 1
+    fi
+    CANON_NAME=$STOCK_PIN
+    PINNED_BY=proxmox
+else
+    STOCK_PIN=''
+    if [[ -z "$CANON_NAME" && -f "$OUR_LINK" ]]; then
+        LINK_MAC=$(awk -F= '/^[[:space:]]*MACAddress[[:space:]]*=/{gsub(/[[:space:]]/,"",$2); print tolower($2); exit}' "$OUR_LINK")
+        LINK_NAME=$(awk -F= '/^[[:space:]]*Name[[:space:]]*=/{gsub(/[[:space:]]/,"",$2); print $2; exit}' "$OUR_LINK")
+        if [[ "$LINK_MAC" == "$MAC" && -n "$LINK_NAME" ]]; then
+            CANON_NAME=$LINK_NAME
+        fi
+    fi
+    if [[ -n "$CANON_NAME" ]]; then
+        hn_validate_iface "$CANON_NAME" || { hn_die "invalid --canon-name '$CANON_NAME'"; exit 2; }
+    else
+        CANON_NAME=$(hn_choose_canon_name "$TARGET_ROOT" "$IFACE_KERNEL") || exit 1
+    fi
+    PINNED_BY=proxmox-wifi
 fi
 
-IFACES_FILE="$TARGET_ROOT/etc/network/interfaces"
+# --- 4. Determine role and render the /etc/network/interfaces rewrite -------
+TMP=$(mktemp -d)
+cleanup() { rm -rf "$TMP"; }
+trap cleanup EXIT
 
-# --- role detection ---------------------------------------------------------
-# The installer writes the management stanza as 'iface <dev> inet static'
-# (or inet6). The Wi-Fi interface becomes management only if ipconf selected
-# it; otherwise it appears as a dead 'iface <dev> inet manual' line that we
-# must remove before adding our own stanza.
-ROLE='uplink'
-MGMT_DEV=''
-MGMT_DONE=0
-if grep -Eq "^iface[[:space:]]+${IFACE_KERNEL}[[:space:]]+inet6?[[:space:]]+static" "$IFACES_FILE"; then
-    ROLE='mngmt'
-    MGMT_DEV=$IFACE_KERNEL
-elif [[ "$CANON_NAME" != "$IFACE_KERNEL" ]] &&
-    grep -Eq "^iface[[:space:]]+${CANON_NAME}[[:space:]]+inet6?[[:space:]]+static" "$IFACES_FILE" &&
-    awk -v dev="$CANON_NAME" -v ssid="$SSID" '
-        /^auto[ \t]/ || /^iface[ \t]/ || /^source[ \t]/ { inst=0 }
-        $0 ~ "^iface[ \\t]+" dev "[ \\t]" { inst=1 }
-        inst && /wpa-ssid/ && index($0, ssid) > 0 { found=1 }
-        END { exit found ? 0 : 1 }
-    ' "$IFACES_FILE"; then
-    # Re-run after a previous mgmt apply: stanza already renamed+configured.
-    ROLE='mngmt'
-    MGMT_DEV=$CANON_NAME
-    MGMT_DONE=1
+HELPER="$PWE_HN_HOME/lib/pwe-hostnet-interfaces.pl"
+detect_out=''
+if ! detect_out=$(perl "$HELPER" detect "$IFACES_FILE" "$IFACE_KERNEL" "$CANON_NAME" 2>"$TMP/err"); then
+    cat "$TMP/err" >&2
+    hn_die "cannot inspect $IFACES_FILE"
+    exit 1
+fi
+detect_out=${detect_out//$'\r'/}
+detect_out=${detect_out//$'\n'/}
+
+case "$detect_out" in
+    mngmt|uplink)
+        ROLE=$detect_out
+        ;;
+    none)
+        if [[ -n "$PRIOR_ROLE" && "$PRIOR_MAC" == "$MAC" && "$PRIOR_KERNEL" == "$IFACE_KERNEL" ]] &&
+            [[ -z "$PRIOR_IFACE" || "$PRIOR_IFACE" == "$CANON_NAME" ]]; then
+            case "$PRIOR_ROLE" in
+                mngmt|uplink) ROLE=$PRIOR_ROLE ;;
+                *) hn_die "prior host.env has an invalid role '$PRIOR_ROLE'"; exit 1 ;;
+            esac
+        else
+            hn_die "cannot determine Wi-Fi role: '$IFACE_KERNEL'/'$CANON_NAME' is not referenced in $IFACES_FILE and no matching host.env exists"
+            exit 1
+        fi
+        ;;
+    *)
+        hn_die "unexpected interface inspection result: $detect_out"
+        exit 1
+        ;;
+esac
+
+if ! perl "$HELPER" rewrite "$IFACES_FILE" "$ROLE" "$IFACE_KERNEL" "$CANON_NAME" \
+    >"$TMP/interfaces.new" 2>"$TMP/err"; then
+    cat "$TMP/err" >&2
+    hn_die "cannot rewrite $IFACES_FILE for role $ROLE"
+    exit 1
 fi
 
+# --- 5. Credentials and rendered Wi-Fi stanza (fail before any mutation) ----
 PSK_HASH=''
 if [[ "$OPEN" == 0 ]]; then
-    PSK_HASH=$(hn_psk_hash "$SSID" "$PSK") || PSK_HASH=''
-    if [[ -z "$PSK_HASH" ]]; then
-        hn_warn "wpa_passphrase unavailable; storing plaintext PSK (mode 600 files only)"
-        PSK_HASH=$PSK
+    if ! hn_have "$PWE_HN_WPA_PASSPHRASE"; then
+        if [[ -x "$TARGET_ROOT/usr/bin/wpa_passphrase" ]]; then
+            PWE_HN_WPA_PASSPHRASE="$TARGET_ROOT/usr/bin/wpa_passphrase"
+        else
+            hn_die "wpa_passphrase is not available; refusing to store the WPA2 passphrase in plaintext"
+            exit 1
+        fi
+    fi
+    if ! PSK_HASH=$(hn_psk_hash "$SSID" "$PSK"); then
+        hn_die "failed to derive the 64-hex WPA2 PSK from the stored passphrase"
+        exit 1
     fi
 fi
 
-# --- interfaces.d drop-in (uplink role) -------------------------------------
-if [[ "$ROLE" == uplink ]]; then
-    DROPIN_DIR="$TARGET_ROOT/etc/network/interfaces.d"
-    DROPIN="$DROPIN_DIR/zz-proxmox-wifi"
-    mkdir -p "$DROPIN_DIR"
-    RENDERED=$(hn_render_dropin "$CANON_NAME" "$SSID" "$METHOD" "$IPADDR" "$PREFIX" \
-        "$GATEWAY" "$DNS" "$PSK_HASH" "$OPEN") || exit 1
-    printf '%s' "$RENDERED" >"$DROPIN" || exit 1
-    chmod 600 "$DROPIN"
-    hn_log "wrote $DROPIN (role=uplink, method=$METHOD)"
+METRIC=''
+if [[ "$ROLE" == uplink && "$METHOD" == static && -n "$GATEWAY" ]]; then
+    # Keep the Ethernet management default route preferred; Wi-Fi takes over
+    # if Ethernet loses its route.
+    METRIC=100
 fi
 
-# --- management stanza rewrite ----------------------------------------------
-# Rename the kernel interface name to the canonical name inside the mgmt
-# stanza and append the ifupdown2 wireless options. Addressing stays exactly
-# as the installer generated it (static, from the ipconf page).
-if [[ "$ROLE" == mngmt && "$MGMT_DONE" == 0 ]]; then
-    perl - "$IFACES_FILE" "$MGMT_DEV" "$CANON_NAME" "$SSID" "$PSK_HASH" "$OPEN" <<'PERLEOF'
-use strict;
-use warnings;
-
-my ($file, $dev, $canon, $ssid, $psk_hash, $open) = @ARGV;
-
-open my $in, '<', $file or die "cannot read $file: $!";
-my @lines = <$in>;
-close $in;
-
-my $escape = sub {
-    my ($v) = @_;
-    $v =~ s/\\/\\\\/g;
-    $v =~ s/"/\\"/g;
-    return $v;
-};
-
-my @wpa;
-if ($open) {
-    push @wpa, "    wpa-key-mgmt NONE\n";
-} else {
-    push @wpa,
-        "    wireless-mode managed\n",
-        "    wpa-driver nl80211\n",
-        "    wpa-key-mgmt WPA-PSK\n",
-        "    wpa-proto RSN\n",
-        "    wpa-pairwise CCMP\n",
-        "    wpa-group CCMP\n",
-        "    wpa-scan-ssid 1\n",
-        "    wpa-psk \"" . $escape->($psk_hash) . "\"\n",
-        "    wpa-ssid \"" . $escape->($ssid) . "\"\n";
-}
-# wireless-mode applies to open networks too; prepend it for that case.
-if ($open) {
-    @wpa = ("    wireless-mode managed\n", "    wpa-driver nl80211\n", @wpa,
-        "    wpa-ssid \"" . $escape->($ssid) . "\"\n");
-}
-
-my $in_stanza = 0;
-my @out;
-for my $line (@lines) {
-    # rename 'auto <dev>' (never carries options itself)
-    if ($line =~ /^auto[ \t]+\Q$dev\E[ \t]*\r?\n?$/) {
-        $line =~ s/\Q$dev\E/$canon/;
-        push @out, $line;
-        next;
-    }
-    # stanza start: 'iface <dev> <family> <method>'
-    if (!$in_stanza && $line =~ /^iface[ \t]+\Q$dev\E[ \t]/) {
-        $line =~ s/\Q$dev\E/$canon/;
-        $in_stanza = 1;
-        push @out, $line;
-        next;
-    }
-    if ($in_stanza) {
-        # indented non-blank lines are stanza options: keep collecting
-        if ($line =~ /^[ \t]+\S/) {
-            push @out, $line;
-            next;
-        }
-        # blank line, comment, or next stanza: emit wireless options first
-        push @out, @wpa;
-        $in_stanza = 0;
-        push @out, $line;
-        next;
-    }
-    push @out, $line;
-}
-push @out, @wpa if $in_stanza; # stanza ran to EOF
-
-open my $outh, '>', $file or die "cannot write $file: $!";
-print $outh @out;
-close $outh;
-PERLEOF
-    chmod 644 "$IFACES_FILE"
-    hn_log "rewrote mgmt stanza in $IFACES_FILE: $MGMT_DEV -> $CANON_NAME (+wpa options)"
+if ! hn_render_dropin "$ROLE" "$CANON_NAME" "$SSID" "$METHOD" "$IPADDR" "$PREFIX" \
+    "$GATEWAY" "$DNS_NORM" "$PSK_HASH" "$OPEN" "$METRIC" >"$TMP/dropin"; then
+    hn_die "failed to render the Wi-Fi interfaces drop-in"
+    exit 1
 fi
 
-# For the uplink role, remove the dead stanza the installer generated for
-# the non-management wireless link ('auto <kernel>' + 'iface <kernel>
-# inet manual'). The canonical name would otherwise collide with the
-# interfaces.d stanza.
-if [[ "$ROLE" == uplink ]]; then
-    PWE_HN_RM_DEV=$IFACE_KERNEL perl -0777 -i -pe '
-        my $dev = $ENV{PWE_HN_RM_DEV};
-        my $q = quotemeta($dev);
-        # drop "auto <dev>" line only when directly followed by the manual
-        # iface line or by nothing/blank (orphaned auto)
-        s/^auto[ \t]+$q[ \t]*\n(?=iface[ \t]+$q[ \t]+inet6?[ \t]+manual)//mg;
-        s/^iface[ \t]+$q[ \t]+inet6?[ \t]+manual[ \t]*\n//mg;
-        # drop orphaned "auto <dev>" left behind (followed by blank/EOF/comment)
-        s/^auto[ \t]+$q[ \t]*\n(?=\s*$|#|\z)//mg;
-    ' "$IFACES_FILE"
+ENABLE_DHCP_DNS=0
+if [[ "$METHOD" == dhcp ]]; then
+    if [[ "$ROLE" == mngmt || "$DHCP_DNS" == 1 ]]; then
+        ENABLE_DHCP_DNS=1
+    fi
+elif [[ "$DHCP_DNS" == 1 ]]; then
+    hn_warn "--dhcp-dns ignored: configured method is '$METHOD', not dhcp"
 fi
 
-# --- .link stable naming ----------------------------------------------------
-if [[ -n "$MAC" ]]; then
-    LINK_DIR="$TARGET_ROOT/etc/systemd/network"
-    mkdir -p "$LINK_DIR"
-    LINK_FILE="$LINK_DIR/10-proxmox-wifi.link"
-    {
-        printf '# Proxmox Wi-Fi Edition: stable wireless interface name.\n'
-        printf '# Matches by permanent MAC so the wl driver wlx<mac> name becomes %s.\n' "$CANON_NAME"
-        printf '[Match]\nMACAddress=%s\n\n[Link]\nName=%s\n' "$MAC" "$CANON_NAME"
-    } >"$LINK_FILE"
-    chmod 644 "$LINK_FILE"
-    hn_log "wrote $LINK_FILE ($MAC -> $CANON_NAME)"
+# --- 6. Apply target files --------------------------------------------------
+ORIG_MODE=$(stat -c %a "$IFACES_FILE")
+hn_write_file "$DROPIN" 600 <"$TMP/dropin"
+hn_log "wrote $DROPIN (role=$ROLE, method=$METHOD)"
+
+if ! cmp -s "$TMP/interfaces.new" "$IFACES_FILE"; then
+    hn_write_file "$IFACES_FILE" "$ORIG_MODE" <"$TMP/interfaces.new"
+    hn_log "rewrote $IFACES_FILE for role=$ROLE (Wi-Fi/bridge stanzas only)"
 else
-    hn_warn "no MAC available; skipping .link file (kernel name $IFACE_KERNEL kept)"
-    CANON_NAME=$IFACE_KERNEL
+    hn_log "$IFACES_FILE already in the expected $ROLE layout"
 fi
 
-# --- host.env metadata --------------------------------------------------------
-MGMT_NAME=''
-if [[ "$ROLE" == mngmt ]]; then
-    MGMT_NAME=$CANON_NAME
+if [[ "$PINNED_BY" == proxmox ]]; then
+    if [[ -f "$OUR_LINK" ]]; then
+        rm -f "$OUR_LINK"
+        hn_log "removed $OUR_LINK in favour of PVE pin -> $CANON_NAME"
+    fi
+    hn_log "using stock PVE pin $MAC -> $CANON_NAME"
 else
-    # best effort: first 'iface X inet static' with a gateway = mgmt dev
-    MGMT_NAME=$(awk '
-        /^iface[ \t]+[^ \t]+[ \t]+inet6?[ \t]+static/ { dev=$2 }
-        /^[ \t]*gateway[ \t]/ && dev != "" { print dev; exit }
-    ' "$IFACES_FILE" 2>/dev/null || true)
+    hn_write_file "$OUR_LINK" 644 <<EOF
+# Proxmox Wi-Fi Edition: stable wireless interface name.
+# Matches by permanent MAC; the wireless interface becomes $CANON_NAME.
+[Match]
+MACAddress=$MAC
+Type=ether
+
+[Link]
+Name=$CANON_NAME
+EOF
+    hn_log "wrote $OUR_LINK ($MAC -> $CANON_NAME)"
 fi
 
 hn_write_hostenv "$TARGET_ROOT" "$ROLE" "$CANON_NAME" "$IFACE_KERNEL" "$MAC" \
-    "$SSID" "$METHOD" "$IPADDR" "$PREFIX" "$GATEWAY" "$DNS" "$OPEN" || exit 1
-hn_log "wrote $TARGET_ROOT$PWE_HN_HOSTENV (role=$ROLE, mgmt=$MGMT_NAME)"
+    "$SSID" "$METHOD" "$IPADDR" "$PREFIX" "$GATEWAY" "$DNS_NORM" "$OPEN" \
+    "$PINNED_BY" "$ENABLE_DHCP_DNS" || exit 1
+hn_log "wrote $HOSTENV_TARGET (role=$ROLE, iface=$CANON_NAME)"
 
-# --- DNS-from-DHCP marker ----------------------------------------------------
-if [[ "$DHCP_DNS" == 1 ]]; then
-    if [[ "$METHOD" != dhcp ]]; then
-        hn_warn "--dhcp-dns ignored: configured method is '$METHOD', not dhcp"
-    else
-        mkdir -p "$TARGET_ROOT/etc/pve-wifi"
-        printf '# Enable dhclient hook to manage /etc/resolv.conf from the Wi-Fi lease.\n' \
-            >"$TARGET_ROOT/etc/pve-wifi/dns-from-dhcp"
-        chmod 644 "$TARGET_ROOT/etc/pve-wifi/dns-from-dhcp"
-        hn_log "enabled DHCP DNS management for $CANON_NAME"
+# DNS: a Wi-Fi management install owns /etc/resolv.conf from the selected
+# Wi-Fi settings (static list or initial DHCP lease; DHCP renewals follow via
+# the exit hook). For an auxiliary uplink the Ethernet management DNS stays.
+RESOLV_TARGET="$TARGET_ROOT/etc/resolv.conf"
+BACKUP_TARGET="$TARGET_ROOT/etc/resolv.conf.pve-static"
+if [[ "$ROLE" == mngmt ]]; then
+    EFFECTIVE_DNS=$DNS_NORM
+    if [[ -z "$EFFECTIVE_DNS" ]]; then
+        EXISTING_NS=$(hn_first_nameserver "$RESOLV_TARGET")
+        if [[ -n "$EXISTING_NS" ]]; then
+            EFFECTIVE_DNS=$EXISTING_NS
+        elif [[ -n "$GATEWAY" ]]; then
+            EFFECTIVE_DNS=$GATEWAY
+        fi
+    fi
+    if [[ -n "$EFFECTIVE_DNS" ]]; then
+        hn_write_resolv_conf "$RESOLV_TARGET" "$EFFECTIVE_DNS" "$BACKUP_TARGET" || exit 1
+        hn_log "configured $RESOLV_TARGET from Wi-Fi DNS ($EFFECTIVE_DNS)"
+    elif [[ -f "$RESOLV_TARGET" ]]; then
+        hn_log "kept existing $RESOLV_TARGET (no Wi-Fi DNS or gateway in result)"
     fi
 fi
 
-# --- runtime payload ----------------------------------------------------------
+if [[ "$METHOD" == dhcp ]]; then
+    hn_backup_resolv_conf "$RESOLV_TARGET" "$BACKUP_TARGET"
+    install -d -m 755 "$TARGET_ROOT/etc/dhcp/dhclient-exit-hooks.d"
+    install -m 755 "$PWE_HN_HOME/templates/dhclient-exit-proxmox-wifi.sh" \
+        "$TARGET_ROOT/etc/dhcp/dhclient-exit-hooks.d/proxmox-wifi"
+    if [[ "$ENABLE_DHCP_DNS" == 1 ]]; then
+        hn_write_file "$TARGET_ROOT/etc/pve-wifi/dns-from-dhcp" 644 <<'EOF'
+# Enable the dhclient exit hook to manage /etc/resolv.conf from the Wi-Fi lease.
+# Remove this file (and restart networking / ifdown+ifup wlan) to opt out.
+EOF
+        hn_log "enabled DHCP DNS management (marker: /etc/pve-wifi/dns-from-dhcp)"
+    else
+        rm -f "$TARGET_ROOT/etc/pve-wifi/dns-from-dhcp"
+        hn_log "DHCP DNS hook installed (restores Ethernet resolv.conf for uplink role)"
+    fi
+else
+    rm -f "$TARGET_ROOT/etc/dhcp/dhclient-exit-hooks.d/proxmox-wifi" \
+        "$TARGET_ROOT/etc/pve-wifi/dns-from-dhcp"
+fi
+
+# Runtime recovery/verification/repair payload.
 RUNTIME_DIR="$TARGET_ROOT/usr/local/lib/proxmox-wifi"
-mkdir -p "$RUNTIME_DIR/bin" "$RUNTIME_DIR/lib" "$RUNTIME_DIR/templates"
-for f in pwe-host-net-firstboot.sh pwe-host-net-repair.sh; do
+install -d -m 755 "$RUNTIME_DIR" "$RUNTIME_DIR/bin" "$RUNTIME_DIR/lib" "$RUNTIME_DIR/templates"
+for f in pwe-host-net-recover.sh pwe-host-net-firstboot.sh pwe-host-net-repair.sh; do
     install -m 755 "$PWE_HN_HOME/bin/$f" "$RUNTIME_DIR/bin/$f"
 done
 install -m 644 "$PWE_HN_HOME/lib/pwe-hostnet-common.sh" "$RUNTIME_DIR/lib/pwe-hostnet-common.sh"
-for t in interfaces-wifi.tpl proxmox-wifi-verify.service dhclient-exit-proxmox-wifi.sh; do
+install -m 644 "$PWE_HN_HOME/lib/pwe-hostnet-interfaces.pl" "$RUNTIME_DIR/lib/pwe-hostnet-interfaces.pl"
+for t in interfaces-wifi.tpl proxmox-wifi-recover.service proxmox-wifi-verify.service dhclient-exit-proxmox-wifi.sh; do
     install -m 644 "$PWE_HN_HOME/templates/$t" "$RUNTIME_DIR/templates/$t"
 done
-mkdir -p "$TARGET_ROOT/usr/local/sbin"
-ln -sfn "../lib/proxmox-wifi/bin/pwe-host-net-firstboot.sh" \
-    "$TARGET_ROOT/usr/local/sbin/proxmox-wifi-firstboot"
-ln -sfn "../lib/proxmox-wifi/bin/pwe-host-net-repair.sh" \
-    "$TARGET_ROOT/usr/local/sbin/proxmox-wifi-repair"
+if [[ -f "$PWE_HN_HOME/README.md" ]]; then
+    install -m 644 "$PWE_HN_HOME/README.md" "$RUNTIME_DIR/README-host-net.md"
+fi
+install -d -m 755 "$TARGET_ROOT/usr/local/sbin"
+ln -sfn "../lib/proxmox-wifi/bin/pwe-host-net-recover.sh" "$TARGET_ROOT/usr/local/sbin/proxmox-wifi-recover"
+ln -sfn "../lib/proxmox-wifi/bin/pwe-host-net-firstboot.sh" "$TARGET_ROOT/usr/local/sbin/proxmox-wifi-firstboot"
+ln -sfn "../lib/proxmox-wifi/bin/pwe-host-net-repair.sh" "$TARGET_ROOT/usr/local/sbin/proxmox-wifi-repair"
 hn_log "installed runtime payload under $RUNTIME_DIR"
 
-# --- dhclient DNS hook --------------------------------------------------------
-mkdir -p "$TARGET_ROOT/etc/dhcp/dhclient-exit-hooks.d"
-install -m 755 "$PWE_HN_HOME/templates/dhclient-exit-proxmox-wifi.sh" \
-    "$TARGET_ROOT/etc/dhcp/dhclient-exit-hooks.d/proxmox-wifi"
-
-# --- systemd verify unit -------------------------------------------------------
+# Systemd units: recover (retry association/DHCP) then verify, both after
+# networking.service; guest NAT (T7) orders after proxmox-wifi-verify.service.
 SYSTEMD_DIR="$TARGET_ROOT/etc/systemd/system"
-mkdir -p "$SYSTEMD_DIR/multi-user.target.wants"
+install -d -m 755 "$SYSTEMD_DIR" "$SYSTEMD_DIR/multi-user.target.wants"
+install -m 644 "$PWE_HN_HOME/templates/proxmox-wifi-recover.service" \
+    "$SYSTEMD_DIR/proxmox-wifi-recover.service"
 install -m 644 "$PWE_HN_HOME/templates/proxmox-wifi-verify.service" \
     "$SYSTEMD_DIR/proxmox-wifi-verify.service"
+ln -sfn "../proxmox-wifi-recover.service" \
+    "$SYSTEMD_DIR/multi-user.target.wants/proxmox-wifi-recover.service"
 ln -sfn "../proxmox-wifi-verify.service" \
     "$SYSTEMD_DIR/multi-user.target.wants/proxmox-wifi-verify.service"
 
-# --- target package sanity check ----------------------------------------------
-if [[ -f "$TARGET_ROOT/var/lib/dpkg/status" ]]; then
-    if ! grep -A20 '^Package: wpasupplicant$' "$TARGET_ROOT/var/lib/dpkg/status" | grep -q '^Status: install ok installed'; then
-        hn_warn "wpasupplicant does not appear to be installed on the target;"
-        hn_warn "add the wpasupplicant .deb to /proxmox/packages on the ISO (T7)."
-    fi
-else
-    hn_warn "no dpkg status in target; skipping wpasupplicant check"
-fi
-
-hn_log "host wireless persistence applied (role=$ROLE, iface=$CANON_NAME, ssid='$SSID', method=$METHOD)"
+hn_log "host wireless persistence applied (role=$ROLE, iface=$CANON_NAME, ssid='$SSID', method=$METHOD, dhcp_dns=$ENABLE_DHCP_DNS)"

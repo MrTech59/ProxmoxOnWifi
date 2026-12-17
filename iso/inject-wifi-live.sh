@@ -13,6 +13,8 @@
 #     package configuration in Proxmox::Install::extract_data()
 #   - the T5 Wi-Fi installer stage (WiFi.pm, wifi.htm, pwe-wifi-stage.sh and
 #     the conditional proxinstall 'wifi' step) via inject-wifi-installer.sh
+#   - the T6 host Wi-Fi persistence payload (host-net apply/recover/firstboot/
+#     repair, units and templates) via inject-hostnet-live.sh
 #
 # The initramfs is intentionally not modified: wl is loaded after
 # switch_root from this overlay (manifest deployment.initramfs.required=false).
@@ -141,13 +143,18 @@ fi
 bash "$SCRIPT_DIR/inject-wifi-installer.sh" "$ROOT" \
     || pwe_die "failed to inject the Wi-Fi installer stage"
 
-# --- 5. Fail-closed verification of the injected installer tree -------------
+# --- 5. Host Wi-Fi persistence payload (T6) ---------------------------------
+bash "$SCRIPT_DIR/inject-hostnet-live.sh" "$ROOT" \
+    || pwe_die "failed to inject the host Wi-Fi persistence payload"
+
+# --- 6. Fail-closed verification of the injected installer tree -------------
 bash "$SCRIPT_DIR/verify-wifi-payload.sh" --manifest "$MANIFEST" --payload "$PAYLOAD" --installer-root "$ROOT" \
     || pwe_die "verification of injected installer tree failed"
 
-echo "Injected T4 Wi-Fi payload and T5 installer stage into $ROOT"
+echo "Injected T4 Wi-Fi payload, T5 installer stage and T6 host persistence into $ROOT"
 echo "  kernel: $KVER"
 echo "  live files: $(wc -l <"$PAYLOAD/payload-files.tsv") payload entries"
 echo "  Install.pm hook: installed"
 echo "  Wi-Fi installer stage: installed (conditional wifi step before ipconf)"
+echo "  host Wi-Fi persistence: installed (invoked by the target hook when a Wi-Fi result exists)"
 echo "  initramfs: unchanged (wl loads from pve-installer overlay after switch_root)"

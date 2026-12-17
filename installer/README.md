@@ -23,7 +23,9 @@ adds the Wi-Fi page only when `/sys/class/net` exposes a wireless interface;
 Ethernet-only installs keep the stock workflow. On success the stage fills the
 existing `Config` network fields and updates the in-memory `RunEnv` view so
 the stock `ipconf` page shows the wireless interface and live address, gateway
-and DNS. T6 owns writing persistent network configuration into the target.
+and DNS. T6 persists the selected connection into the target
+(`host-net/`, invoked from the T4 `Install.pm` target hook only when
+`/run/proxmox-wifi/result.env` exists; see `docs/wifi-host-networking.md`).
 
 See `docs/wifi-installer.md` for the user flow, recovery behavior, security
 handling of the WPA2 passphrase, exact injection/verification commands and

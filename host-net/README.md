@@ -1,145 +1,187 @@
-# host-net — persistent host wireless configuration (T5)
+# host-net — persistent host Wi-Fi networking (T6 / Milestone 5)
 
-Host-side persistence for the Wi-Fi configured by the installer stage
-(`installer/wifi`, T4). Runs **after** `extract_data()` in the installer
-environment and writes everything the installed Proxmox VE host needs to
-reconnect to Wi-Fi on every boot.
+Host-side persistence for the Wi-Fi connection selected in the installer
+stage (`installer/wifi`, T5). Invoked automatically during
+`Proxmox::Install::extract_data()` through the T4 target hook
+(`pwe-wifi-payload-apply.sh`) when a successful Wi-Fi result exists in
+`/run/proxmox-wifi`; an Ethernet-only (or Ethernet-fallback) install has no
+result and the hook leaves networking untouched.
+
+Authoritative design, templates, service ordering and verification:
+[`docs/wifi-host-networking.md`](../docs/wifi-host-networking.md).
 
 ## Components
 
-| Path | Installed to | Purpose |
-|---|---|---|
-| `bin/pwe-host-net-apply.sh` | `/usr/share/proxmox-wifi/bin/` (installer env only) | Writes all persistent config into `--target-root` |
-| `bin/pwe-host-net-firstboot.sh` | `/usr/local/sbin/proxmox-wifi-firstboot` (symlink) | Boot-time verification; logs to journal, writes `/run/proxmox-wifi/host-status.env` |
-| `bin/pwe-host-net-repair.sh` | `/usr/local/sbin/proxmox-wifi-repair` (symlink) | Runtime status/reconnect/recovery tool |
-| `lib/pwe-hostnet-common.sh` | `/usr/local/lib/proxmox-wifi/lib/` | Validation, rendering, host.env writer |
-| `templates/interfaces-wifi.tpl` | `/usr/local/lib/proxmox-wifi/templates/` | ifupdown2 drop-in template |
-| `templates/proxmox-wifi-verify.service` | `/etc/systemd/system/` | oneshot unit running firstboot after `networking.service` |
-| `templates/dhclient-exit-proxmox-wifi.sh` | `/etc/dhcp/dhclient-exit-hooks.d/proxmox-wifi` | Optional DHCP→resolv.conf bridge (inert unless marker exists) |
+| Path | Live installer path | Installed target path | Purpose |
+|---|---|---|---|
+| `bin/pwe-host-net-apply.sh` | `/usr/share/proxmox-wifi/host-net/bin/` | (live only; run manually against `/`) | Validates `result.env`/`psk` and writes all persistent config into `--target-root` |
+| `bin/pwe-host-net-recover.sh` | same | `/usr/local/sbin/proxmox-wifi-recover` (symlink) | Bounded boot retry for failed association/DHCP; writes `/run/proxmox-wifi/recover-status.env` |
+| `bin/pwe-host-net-firstboot.sh` | same | `/usr/local/sbin/proxmox-wifi-firstboot` (symlink) | Post-recovery verification; writes `/run/proxmox-wifi/host-status.env`; never fails boot |
+| `bin/pwe-host-net-repair.sh` | same | `/usr/local/sbin/proxmox-wifi-repair` (symlink) | Console status/reconnect/down/dns-refresh/ethernet recovery tool |
+| `lib/pwe-hostnet-common.sh` | `/usr/share/proxmox-wifi/host-net/lib/` | `/usr/local/lib/proxmox-wifi/lib/` | Validation, DNS normalization, `.link`/pin helpers, drop-in/host.env/resolv.conf writers |
+| `lib/pwe-hostnet-interfaces.pl` | same | `/usr/local/lib/proxmox-wifi/lib/` | Detects the Wi-Fi role and rewrites only Wi-Fi/bridge stanzas in `/etc/network/interfaces` |
+| `templates/interfaces-wifi.tpl` | `/usr/share/proxmox-wifi/host-net/templates/` | `/usr/local/lib/proxmox-wifi/templates/` | ifupdown2 + wpasupplicant Wi-Fi stanza |
+| `templates/proxmox-wifi-recover.service` | same | `/etc/systemd/system/` (+ wants link) | oneshot retry unit, `After=networking.service`, `Before=proxmox-wifi-verify.service` |
+| `templates/proxmox-wifi-verify.service` | same | `/etc/systemd/system/` (+ wants link) | oneshot verifier, `After=networking.service proxmox-wifi-recover.service` |
+| `templates/dhclient-exit-proxmox-wifi.sh` | `/usr/share/proxmox-wifi/host-net/templates/` | `/etc/dhcp/dhclient-exit-hooks.d/proxmox-wifi` (DHCP method) | POSIX-sh dhclient hook: management DHCP DNS, uplink backup restoration and route metric demotion |
+| `README.md` | `/usr/share/proxmox-wifi/host-net/README.md` | `/usr/local/lib/proxmox-wifi/README-host-net.md` | Target-side manual recovery reference |
+
+Live injection: `iso/inject-hostnet-live.sh <installer-root>`, called by
+`iso/inject-wifi-live.sh` after the T4 payload and T5 installer stage. The
+target hook is not patched again: `iso/payload/pwe-wifi-payload-apply.sh`
+(the T4 `Install.pm` hook target) delegates to
+`/usr/share/proxmox-wifi/host-net/bin/pwe-host-net-apply.sh --target-root
+<targetdir> --state-dir /run/proxmox-wifi` when `result.env` exists.
 
 ## What gets written into the target
 
-1. **`/etc/systemd/network/10-proxmox-wifi.link`** — pins the wireless MAC
-   to a stable name (`wlan0`, or `wlanN` if taken). The `wl` driver names
-   interfaces `wlx<mac>`; this `.link` file renames it, using the same
-   mechanism Proxmox uses for NIC pinning. All other config refers to the
-   canonical name.
+1. **`/etc/network/interfaces.d/zz-proxmox-wifi`** (mode **0600**): the
+   complete Wi-Fi stanza (`auto wlan0` / `iface wlan0 inet static|dhcp`,
+   address/gateway, `wpa-*` options including the 64-hex `wpa-psk` hash).
+   Both roles use this drop-in; `/etc/network/interfaces` never contains
+   credentials.
 
-2. **Role detection** — two cases:
+2. **`/etc/network/interfaces`** (mode preserved, stock 0644): the
+   interface rewrite helper removes only the stock Wi-Fi stub and, for a
+   Wi-Fi management install, the invalid stock `vmbr0` stanza bridging the
+   Wi-Fi NIC. Loopback, Ethernet stanzas, `vmbr0` over Ethernet, comments and
+   `source /etc/network/interfaces.d/*` are preserved. Unsupported layouts
+   (Wi-Fi in a mixed bridge, bond member, VLAN on Wi-Fi) fail closed.
 
-   - **Wi-Fi is the management interface** (user picked it on the ipconf
-     page): the generated `iface <kernel-name> inet static` stanza in
-     `/etc/network/interfaces` is rewritten in place — device renamed to
-     `wlan0` and the ifupdown2 wireless options (`wireless-mode managed`,
-     `wpa-driver nl80211`, `wpa-key-mgmt`, `wpa-proto RSN`, `wpa-pairwise
-     CCMP`, `wpa-group CCMP`, `wpa-scan-ssid 1`, `wpa-psk "<hash>",
-     `wpa-ssid`) appended inside the stanza. Addressing stays exactly as
-     ipconf generated it (static — same rule as Ethernet installs).
-   - **Wi-Fi is an additional uplink** (Ethernet is mgmt): the dead
-     `iface <kernel-name> inet manual` line the installer emitted is
-     removed and `/etc/network/interfaces.d/zz-proxmox-wifi` (mode 600) is
-     written with `auto wlan0` + `inet dhcp` or `inet static` + the same
-     wpa options. This file is picked up by the
-     `source /etc/network/interfaces.d/*` line in the generated
-     `/etc/network/interfaces`.
+3. **Stable interface naming**: `/etc/systemd/network/10-proxmox-wifi.link`
+   (mode 0644, `MACAddress=...`, `Type=ether`, `Name=wlan0`). If the installer
+   already wrote a PVE pin (`/usr/local/lib/systemd/network/50-pmx-*.link`
+   for the same MAC), that name is adopted and no conflicting link file is
+   created.
 
-3. **`/etc/pve-wifi/host.env`** (mode 644, non-secret) — metadata for the
-   firstboot verifier, the repair tool, and the guest-networking (T6) NAT
-   setup: role, canonical/kernel names, MAC, SSID, method, IP/prefix,
-   gateway, DNS, open flag. **Never contains the PSK.**
+4. **`/etc/pve-wifi/host.env`** (mode 0644, non-secret): role
+   (`mngmt`/`uplink`), canonical/kernel name, MAC, SSID, method, IP/prefix,
+   gateway, normalized DNS list, open flag, pin source and DHCP-DNS flag.
+   Never contains the PSK or its hash. Deterministic (no timestamp).
 
-4. **`/etc/pve-wifi/dns-from-dhcp`** — only with `--dhcp-dns`; enables the
-   dhclient hook to manage `/etc/resolv.conf` (see DNS below).
+5. **DNS**:
+   - Wi-Fi management: `/etc/resolv.conf` is written from the selected Wi-Fi
+     DNS list (preserving the installer's `search` line), with the original
+     saved once as `/etc/resolv.conf.pve-static`. DHCP management enables
+     `/etc/pve-wifi/dns-from-dhcp`; the dhclient hook follows lease DNS.
+   - Auxiliary uplink (Ethernet management): `/etc/resolv.conf` stays the
+     Ethernet one. For DHCP, the hook restores it from
+     `/etc/resolv.conf.pve-static` after `dhclient-script` rewrites it, and
+     demotes the Wi-Fi default route to metric 100. Static uplink stanzas use
+     `metric 100` directly. `--dhcp-dns` opts an uplink into lease DNS.
 
-5. **Runtime payload** — `/usr/local/lib/proxmox-wifi/{bin,lib,templates}`
-   plus `/usr/local/sbin/proxmox-wifi-{firstboot,repair}` symlinks,
-   `/etc/systemd/system/proxmox-wifi-verify.service` (+ wants symlink),
-   and the dhclient hook.
+6. **Boot units** (enabled for `multi-user.target`):
+   `proxmox-wifi-recover.service` then `proxmox-wifi-verify.service`.
+   Ordering: `networking.service` → `proxmox-wifi-recover.service` →
+   `proxmox-wifi-verify.service` → (T7) `proxmox-wifi-guestnat.service`
+   (`After=network-online.target proxmox-wifi-verify.service`). Both units use
+   `SuccessExitStatus=0 1 2` so a failed Wi-Fi link never fails boot or
+   blocks Ethernet management networking.
 
-## Configuration format
+7. **Runtime tools/payload** under `/usr/local/lib/proxmox-wifi/` and
+   `/usr/local/sbin/`.
 
-PSK storage: `wpa-psk` always prefers the 64-hex PSK hash produced by
-`wpa_passphrase` (installed by the `wpasupplicant` target package). If
-`wpa_passphrase` is unavailable, the plaintext passphrase is written —
-acceptable because both config files are mode 600, but the hash is
-preferred. Open networks get `wpa-key-mgmt NONE` and no `wpa-psk`.
+## Credentials and permissions
 
-`host.env` uses shell-quoted `KEY=value` pairs (`%q`), safe to `source`.
+- PSK source: `/run/proxmox-wifi/psk` (mode 0600, tmpfs) written by the T5
+  stage; absent for open networks.
+- The plaintext passphrase is never written into the target. `wpa_passphrase`
+  (from the T4 live payload / target `wpasupplicant`) derives the 64-hex PSK
+  hash; if it is unavailable, apply fails closed.
+- The drop-in containing `wpa-psk` is mode **0600**; `/etc/network/interfaces`
+  (0644), `host.env` (0644) and the backup resolv.conf contain no secrets.
+- Open networks emit `wpa-key-mgmt NONE` and no `wpa-psk`.
 
-## DHCP vs static
+## Boot reconnect, recovery and Ethernet fallback
 
-- **Management role**: always static, because the Proxmox installer ipconf
-  page only offers static addressing (same constraint as Ethernet
-  installs). The Wi-Fi stage's own DHCP/static choice configures the
-  *installer-time* connection; persistence follows ipconf.
-- **Uplink role**: honors the Wi-Fi stage result — `inet dhcp` or
-  `inet static` with `address`/`gateway` from the result.
+- **Normal boot:** `networking.service` runs `ifup -a` (ifupdown2); the
+  `wpasupplicant` ifupdown hooks start the supplicant for `wpa-*` options and
+  the stanza's `inet dhcp|static` brings up addressing.
+- **Failed association / DHCP:** `proxmox-wifi-recover` checks for IPv4 (and
+  a default route for the management role). If missing: tries
+  `rfkill unblock wifi` + `modprobe wl` when the interface is absent, then
+  `ifdown --force <iface>` + `ifup <iface>` up to 2 attempts (45 s each,
+  10 s settle), writes `/run/proxmox-wifi/recover-status.env` and journals
+  every attempt. Exit 1 is recorded but tolerated by the unit.
+- **Verification:** `proxmox-wifi-firstboot` checks IPv4, gateway ping, default
+  route (management role) and nameserver presence, writes
+  `/run/proxmox-wifi/host-status.env`, journals, exits 0.
+- **Ethernet fallback is inherent:** Ethernet management installs keep their
+  `eth0`/`vmbr0` config byte-for-byte and Wi-Fi is additive; a failed Wi-Fi
+  link never fails `networking.service`'s Ethernet configuration or the boot
+  transaction. With Wi-Fi as management, the stock Ethernet `inet manual`
+  stanza is preserved; `proxmox-wifi-repair ethernet` prints the exact wired
+  recovery steps.
 
-## DNS handling
+### Manual recovery commands (installed host)
 
-- PVE writes a **static** `/etc/resolv.conf` at install time and ships no
-  resolvconf/rdnssd on the target, so ifupdown2 `dns-nameservers` options
-  do **not** work. Consequences:
-  - Mgmt role: DNS comes from the ipconf page — already correct.
-  - Uplink role static: `dns` is recorded in `host.env` for T6/NAT use;
-    host resolution stays on the mgmt interface's DNS.
-  - Uplink role DHCP: run `pwe-host-net-apply.sh --dhcp-dns` to install the
-    opt-in marker. The dhclient exit hook then writes
-    `/etc/resolv.conf` from the lease (first lease backs up the static
-    file to `/etc/resolv.conf.pve-static`). Remove
-    `/etc/pve-wifi/dns-from-dhcp` to opt out.
+```bash
+proxmox-wifi-repair status                  # config, link, IP, routes, resolv.conf, status files
+proxmox-wifi-repair reconnect               # ifdown --force + ifup + re-verify
+proxmox-wifi-repair up | down
+proxmox-wifi-repair dns-refresh             # rewrite mgmt resolv.conf from host.env DNS
+proxmox-wifi-repair ethernet                # print Ethernet fallback procedure/commands
 
-## Failure recovery
+journalctl -b -t proxmox-wifi
+journalctl -b -u networking.service -u proxmox-wifi-recover.service -u proxmox-wifi-verify.service
+cat /run/proxmox-wifi/recover-status.env /run/proxmox-wifi/host-status.env
+ip -br addr; ip route; iw dev
+cp /etc/resolv.conf.pve-static /etc/resolv.conf     # restore pre-Wi-Fi DNS
+```
 
-- `proxmox-wifi-verify.service` runs `proxmox-wifi-firstboot` after
-  `networking.service`: waits for an IPv4 address, pings the gateway when
-  known, checks the default route for the mgmt role, writes
-  `/run/proxmox-wifi/host-status.env`, and logs to the journal
-  (`journalctl -t proxmox-wifi`). It never blocks or fails the boot.
-- `proxmox-wifi-repair status|reconnect|up|down|dns-refresh|ethernet`
-  is the console recovery tool. `ethernet` prints the fallback procedure.
-- Ethernet fallback is inherent: the mgmt Ethernet stanza is untouched;
-  Wi-Fi is additive. If Wi-Fi was mgmt, plug in Ethernet and edit
-  `/etc/network/interfaces` (see `proxmox-wifi-repair ethernet`).
+Switch a Wi-Fi-management host to Ethernet (from `proxmox-wifi-repair
+ethernet`):
 
-## Survviving updates
+```bash
+ip -br link                                  # identify the wired NIC, e.g. eth0/enp...
+# add to /etc/network/interfaces:
+#   auto <eth>
+#   iface <eth> inet dhcp        (or inet static + address/gateway)
+ifreload -a
+# optionally disable Wi-Fi persistence:
+mv /etc/network/interfaces.d/zz-proxmox-wifi /root/zz-proxmox-wifi.disabled
+ifreload -a
+```
 
-All files live under `/etc`, `/etc/systemd`, `/etc/dhcp`, and
-`/usr/local/{sbin,lib}` — paths PVE package updates do not manage.
-`/etc/network/interfaces` is only regenerated by the installer or the
-PVE network API (which preserves `source interfaces.d/*`); API edits to
-the mgmt interface do not touch the Wi-Fi stanza/drop-in.
+## Exact commands (WSL Debian 13.5)
 
-Caveat inherited from T3: a **kernel update** orphans the out-of-tree
-`wl.ko`; rebuild/reinstall `pve-broadcom-sta-wl` for the new kernel
-(`drivers/broadcom-wl/build-wl.sh`).
+```bash
+cd /mnt/g/Dev/ProxmoxWifiEdition
+bash tests/run-component-tests.sh
+bash host-net/tests/test-pwe-host-net.sh          # apply/boot/recovery/repair/DNS hook
+bash iso/tests/test-hostnet-hook.sh               # live injection + payload-hook integration
 
-## Installer integration (T7)
+# Inject into an extracted pve-installer.squashfs tree (also done by inject-wifi-live.sh):
+bash iso/inject-hostnet-live.sh /var/tmp/pwe-t8/installer-sqfs
 
-1. Install `installer/wifi` to `/usr/share/proxmox-wifi` (T4 layout).
-2. Install `host-net` next to it: `/usr/share/proxmox-wifi/{bin,lib,templates}`
-   — i.e. copy `host-net/*` into the same `/usr/share/proxmox-wifi` tree
-   (`bin/pwe-host-net-apply.sh`, `lib/pwe-hostnet-common.sh`,
-   `templates/*`). The apply script resolves its lib relative to its own
-   location, so keep `bin/`+`lib/`+`templates/` together.
-3. Apply `patches/proxinstall-hostnet-hook.patch` to `usr/bin/proxinstall`
-   in `pve-installer.squashfs` (runs apply after `extract_data()`).
-4. Add `wpasupplicant` (+ `iw`/`wireless-tools`, `rfkill` for the
-   installer env) `.deb`s to `/proxmox/packages` so `dpkg` installs them
-   on the target. Apply warns if `wpasupplicant` is missing from the
-   target dpkg status.
-5. TUI/auto installers do not run the proxinstall hook — Wi-Fi persistence
-   there requires an equivalent post-extract step (documented limitation,
-   same as T4).
+# Re-apply manually against an extracted/mounted target root:
+bash host-net/bin/pwe-host-net-apply.sh --target-root /target --state-dir /run/proxmox-wifi
+
+# On an installed host, re-apply selected config from a saved state dir:
+bash host-net/bin/pwe-host-net-apply.sh --target-root / --state-dir /path/to/state
+```
+
+The payload must be rebuilt (`iso/build-wifi-payload.sh`) after updating
+`iso/payload/pwe-wifi-payload-apply.sh`; `inject-hostnet-live.sh` fails closed
+if the staged payload hook lacks the T6 host-net invocation.
 
 ## Known limitations
 
-- Interface name pinning of the Wi-Fi NIC in ipconf Advanced Options is
-  unsupported: apply matches the kernel name (`wlx<mac>`/`wlan0`) in the
-  generated stanza. Do not pin the wireless interface.
-- WPA2-PSK only; no WPA3/enterprise. IPv4 only.
-- `wpa-driver nl80211` is emitted; if the `wl` build requires the legacy
-  wext backend, change one line in the generated stanza/drop-in.
-- If the AP is unreachable at boot, `ifup wlan0` can add boot delay;
-  Ethernet mgmt is unaffected. Tune via interfaces options if needed.
-- Bond/VLAN management configs are not expected to include the Wi-Fi NIC.
+- WPA2-PSK (or open) only; IPv4 only; no WPA3/802.1X/static IPv6.
+- Real boot/association/DHCP/recovery behavior on ifupdown2 + wpasupplicant is
+  covered by mocked tests only until T9 (QEMU) and T10 (Mac mini). The driver
+  advertises cfg80211/nl80211; if hardware association fails, test legacy
+  `wpa-driver wext` as a diagnostic fallback (see `docs/wifi-driver.md`).
+- A kernel upgrade orphans the out-of-tree `wl.ko` for `7.0.14-30-pve`;
+  recovery reports the missing interface. Rebuild/reinstall
+  `pve-broadcom-sta-wl` for the new kernel.
+- Wi-Fi as management moves its stanza to `interfaces.d` (PVE's network API
+  preserves the `source` directive but does not manage sourced interfaces in
+  its GUI); Ethernet management installs keep their stock stanzas and Wi-Fi is
+  additive.
+- Bond/VLAN/mixed-bridge layouts containing the Wi-Fi NIC are rejected rather
+  than rendered invalid.
+- TUI/auto-installer frontends do not create `/run/proxmox-wifi/result.env`;
+  their installs leave networking untouched.
+- Guest NAT (`vmbr100` etc.) is T7 (`guest-net/`); this component never
+  bridges Wi-Fi.

@@ -545,6 +545,47 @@ check_install_hook() { # <env> <root>
     else
         bad "$env" "Install.pm missing: $installpm"
     fi
+    if [ -x "$hook" ] && grep -qF 'host-net/bin/pwe-host-net-apply.sh' "$hook"; then
+        ok "$env" "target apply hook delegates selected Wi-Fi persistence to host-net"
+    else
+        bad "$env" "target apply hook lacks the T6 host-net persistence invocation (stale payload?)"
+    fi
+}
+
+check_hostnet_live() { # <env> <root>
+    local env=$1 root=$2 base="$2/usr/share/proxmox-wifi/host-net" rel want missing=0
+    local -a specs=(
+        "0755 bin/pwe-host-net-apply.sh"
+        "0755 bin/pwe-host-net-recover.sh"
+        "0755 bin/pwe-host-net-firstboot.sh"
+        "0755 bin/pwe-host-net-repair.sh"
+        "0644 lib/pwe-hostnet-common.sh"
+        "0644 lib/pwe-hostnet-interfaces.pl"
+        "0644 templates/interfaces-wifi.tpl"
+        "0644 templates/proxmox-wifi-recover.service"
+        "0644 templates/proxmox-wifi-verify.service"
+        "0644 templates/dhclient-exit-proxmox-wifi.sh"
+        "0644 README.md"
+    )
+    for spec in "${specs[@]}"; do
+        want=${spec%% *}
+        rel=${spec#* }
+        if [ -f "$base/$rel" ] && [ ! -L "$base/$rel" ] && [ "$(stat -c %a "$base/$rel")" = "$((10#$want))" ]; then
+            :
+        else
+            bad "$env" "host-net file missing or wrong mode: /usr/share/proxmox-wifi/host-net/$rel (expected $want)"
+            missing=$((missing + 1))
+        fi
+    done
+    if [ "$missing" -eq 0 ]; then
+        ok "$env" "host-net persistence payload injected (apply/recover/firstboot/repair, lib, templates, README)"
+    fi
+    if bash -n "$base/lib/pwe-hostnet-common.sh" 2>/dev/null &&
+        perl -c "$base/lib/pwe-hostnet-interfaces.pl" >/dev/null 2>&1; then
+        ok "$env" "host-net shell and interface-rewrite helper pass syntax checks"
+    else
+        bad "$env" "host-net helper syntax check failed"
+    fi
 }
 
 check_kernel_tags_in_cfg80211() { # <env> <root>
@@ -621,6 +662,11 @@ check_payload_dir() {
     [ "$count" -eq "$(wc -l <"$PKG_TSV_TMP" | tr -d ' ')" ] || bad "$env" "payload package loop count mismatch"
     [ -x "$dir/live-files/$PWE_HOOK_REL" ] && ok "$env" "live-files includes executable target apply hook" \
         || bad "$env" "live-files lacks executable target apply hook"
+    if [ -f "$dir/live-files/$PWE_HOOK_REL" ] && grep -qF 'host-net/bin/pwe-host-net-apply.sh' "$dir/live-files/$PWE_HOOK_REL"; then
+        ok "$env" "staged target apply hook invokes T6 host-net persistence"
+    else
+        bad "$env" "staged target apply hook lacks the T6 host-net invocation (rebuild payload)"
+    fi
     [ -f "$dir/live-files/$PWE_ENV_REL" ] && ok "$env" "live-files includes generated payload env" \
         || bad "$env" "live-files lacks generated payload env"
     if [ "$PAYLOAD_ENV_LOADED" = 1 ]; then
@@ -660,6 +706,7 @@ check_installer_root() {
     check_modprobe_metadata "$env" "$root" "$moddir"
     check_kernel_config "$env" "$root"
     check_install_hook "$env" "$root"
+    check_hostnet_live "$env" "$root"
     local rel missing_count=0
     for rel in "${BINARIES[@]}" "${REGDB_COPY[@]}"; do
         if [ -f "$root/$rel" ] && { [ -x "$root/$rel" ] || [ "$rel" = "${REGDB_COPY[0]}" ] || [ "$rel" = "${REGDB_COPY[1]:-}" ]; }; then
@@ -705,6 +752,7 @@ check_live_root() {
     check_modprobe_metadata "$env" "$root" "$moddir"
     check_kernel_config "$env" "$root"
     check_install_hook "$env" "$root"
+    check_hostnet_live "$env" "$root"
     local bin
     for bin in "${BINARIES[@]}"; do
         check_binary "$env" "$root" "$bin" "live tool"

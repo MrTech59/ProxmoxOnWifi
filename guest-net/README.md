@@ -1,4 +1,4 @@
-# guest-net — routed/NAT networking for guests over the Wi-Fi uplink (T6)
+# guest-net — routed/NAT networking for guests over the Wi-Fi uplink (T7)
 
 Gives VMs and LXCs internet access on a Proxmox VE host whose only (or
 preferred) uplink is an 802.11 **client-mode** link — e.g. the Broadcom
@@ -67,7 +67,7 @@ most home routers.
    `Wants=network-online.target`. Runs `pwe-guestnat-apply.sh start`.
    Ordering after `network-online.target` is what guarantees the host
    uplink (Wi-Fi `wlan0` or Ethernet `eth0`) is up before NAT rules are
-   programmed — this is the coordination point with T5's
+   programmed — this is the coordination point with T6's
    `proxmox-wifi-verify.service`.
 
 5. **Runtime NAT rules** (not files — kernel state, rebuilt each boot):
@@ -143,7 +143,7 @@ environment with `--target-root /target`):
 ```bash
 # defaults: vmbr100, 10.10.10.0/24, DHCP off
 pwe-guest-net-apply.sh --target-root /            # from repo checkout
-# or after T7 installs it: /usr/share/proxmox-wifi/bin/pwe-guest-net-apply.sh --target-root /
+# or after the ISO pipeline injects it: /usr/share/proxmox-wifi/bin/pwe-guest-net-apply.sh --target-root /
 
 # with guest DHCP (requires dnsmasq on target):
 pwe-guest-net-apply.sh --target-root / --dhcp
@@ -163,7 +163,7 @@ static `10.10.10.x/24`, gateway/DNS `10.10.10.1` / provisioned DNS.
 The apply script is idempotent — re-running regenerates files without
 duplication. It never touches `/etc/network/interfaces` stanzas other
 than ensuring the `source interfaces.d/*` line exists, and never
-modifies the Wi-Fi or Ethernet host stanzas (T5 owns those).
+modifies the Wi-Fi or Ethernet host stanzas (T6 owns those).
 
 ## Test procedure (on the Mac mini / any PVE host)
 
@@ -211,7 +211,7 @@ daemon (`pve-firewall` uses its own `inet pve-firewall` table — untouched),
 or host wireless config. Removing it returns the host to stock PVE
 networking behavior.
 
-## Interaction with host-net (T5)
+## Interaction with host-net (T6)
 
 - **Ordering**: `proxmox-wifi-guestnat.service` is `After=
   network-online.target proxmox-wifi-verify.service` and
@@ -220,16 +220,17 @@ networking behavior.
 - **No hard dependency on Wi-Fi**: the masquerade rule is uplink-agnostic
   (`oifname != vmbr100`). Wi-Fi being down does not break the unit; NAT
   simply has no route until an uplink appears.
-- **`/etc/pve-wifi/` shared dir**: `host.env` (T5, Wi-Fi credentials
-  metadata) and `guest.env` (T6) coexist; neither contains secrets.
-- **Installer**: T7 should run `pwe-guest-net-apply.sh --target-root
-  /target` after `pwe-host-net-apply.sh` in the proxinstall hook, or as a
-  separate post-extract step. It reads only `/etc/network/interfaces` +
+- **`/etc/pve-wifi/` shared dir**: `host.env` (T6, non-secret Wi-Fi metadata)
+  and `guest.env` (T7) coexist; neither contains secrets.
+- **Installer**: T7 integration should run `pwe-guest-net-apply.sh --target-root
+  /target` after the T6 host-net apply (`host-net/patches` was removed; the
+  target hook is `iso/payload/pwe-wifi-payload-apply.sh`), or as a separate
+  post-extract step. It reads only `/etc/network/interfaces` +
   `/etc/resolv.conf` from the target — it does not need `result.env`.
 
 ## Known limitations
 
-- IPv4 only (matching T4/T5 scope). IPv6 guests would need a separate
+- IPv4 only (matching T5/T6 scope). IPv6 guests would need a separate
   `ip6tables`/`nf_tables ip6` NAT66 or routed-IPv6 design.
 - No inbound port-forwarding automation: to expose a guest service to
   the LAN/Internet, add a `dstnat` chain rule or use PVE's reverse-proxy

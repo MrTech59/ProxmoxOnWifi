@@ -15,6 +15,7 @@ echo "ok   bash -n passed for $count shell scripts"
 TESTS=(
     "iso/tests/test-wifi-payload.sh"
     "iso/tests/test-wifi-installer-inject.sh"
+    "iso/tests/test-hostnet-hook.sh"
     "installer/wifi/tests/test-pwe-wifi-stage.sh"
     "host-net/tests/test-pwe-host-net.sh"
     "guest-net/tests/test-pwe-guest-net.sh"
