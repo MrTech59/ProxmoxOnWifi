@@ -1,0 +1,718 @@
+{
+  "schema": "pwe-wifi-driver-manifest/v1",
+  "project": "Proxmox-WiFi-Edition",
+  "task": "T3 (Milestone 3 driver/firmware/userspace manifest)",
+  "date": "2026-12-17",
+  "verified_environment": {
+    "distro": "Debian GNU/Linux 13 (trixie), 13.5",
+    "platform": "WSL2 x86_64 (8 vCPU, 15 GiB RAM)",
+    "repo": "/mnt/g/Dev/ProxmoxWifiEdition",
+    "gcc": "gcc (Debian 14.2.0-19) 14.2.0",
+    "make": "GNU Make 4.4.1",
+    "binutils": "GNU ld (GNU Binutils for Debian) 2.44",
+    "dpkg_deb": "1.22.22",
+    "kernel_headers_config": "/var/tmp/pwe-wlbuild/kern/.config",
+    "build_workdir": "/var/tmp/pwe-wlbuild"
+  },
+  "target_hardware": {
+    "machine": "Apple Mac mini (Late 2014)",
+    "model": "Macmini7,1",
+    "wifi": {
+      "chipset": "Broadcom BCM4360 (802.11ac)",
+      "pci_id": "14e4:43a0",
+      "subsystem_id": "106b:013b",
+      "selected_driver": "wl (broadcom-sta 6.30.223.271)",
+      "driver_module": "wl.ko",
+      "interface_naming": {
+        "kernel_name_template": "wlan%d",
+        "source": "Debian patch 03-rename-to-wlan0.patch changes BRCM_WLAN_IFNAME from eth%d to wlan%d; driver registers wlan%d",
+        "udev_note": "userspace/udev may rename to wlx<mac>; detect wireless interfaces through /sys/class/net/*/wireless and accept wlanN/wlx<mac>; host-net pins the MAC to wlan0 with /etc/systemd/network/10-proxmox-wifi.link"
+      }
+    },
+    "ethernet_fallback": {
+      "nic": "Broadcom BCM57766 (14e4:1686)",
+      "driver": "tg3 (in-tree, not blacklisted)"
+    }
+  },
+  "proxmox": {
+    "version": "9.3-1",
+    "iso": {
+      "filename": "proxmox-ve_9.3-1.iso",
+      "sha256": "cc4fc97b9ac3a5712ad5b665195753571923a18e11f5c2ebb113fdc29a50bd36",
+      "size": 1808074752,
+      "url": "https://download.proxmox.com/iso/proxmox-ve_9.3-1.iso"
+    },
+    "kernel": {
+      "release": "7.0.14-30-pve",
+      "package_version": "7.0.14-30",
+      "architecture": "amd64",
+      "signed_kernel_package": {
+        "name": "proxmox-kernel-7.0.14-30-pve-signed",
+        "version": "7.0.14-30",
+        "filename": "proxmox-kernel-7.0.14-30-pve-signed_7.0.14-30_amd64.deb",
+        "sha256": "4544494cc59991c2ff3da0b413283aacec7916c945a577a7533774b02a937037",
+        "size": 131388768,
+        "depends": "busybox, initramfs-tools | linux-initramfs-tool",
+        "provides": "linux-image-7.0.14-30-pve-amd64, proxmox-kernel-7.0.14-30-pve",
+        "module_dir": "/lib/modules/7.0.14-30-pve"
+      },
+      "meta_package": {
+        "name": "proxmox-kernel-7.0",
+        "version": "7.0.14-30",
+        "filename": "proxmox-kernel-7.0_7.0.14-30_amd64.deb",
+        "sha256": "d3be2bb6de4547c8c9e97b27b937eaa9cd9de948ac7dc096b7fb3bae9190ad1f",
+        "size": 30516,
+        "depends": "pve-firmware, proxmox-kernel-7.0.14-30-pve-signed | proxmox-kernel-7.0.14-30-pve"
+      },
+      "headers_package": {
+        "name": "proxmox-headers-7.0.14-30-pve",
+        "version": "7.0.14-30",
+        "architecture": "amd64",
+        "filename": "proxmox-headers-7.0.14-30-pve_7.0.14-30_amd64.deb",
+        "sha256": "1ef90c57361289f5671c602a29f98e6ebf5d58d09934dbc149d8f4f0ad4f7238",
+        "size": 15910244,
+        "depends": null,
+        "url": "https://download.proxmox.com/debian/dists/trixie/pve-no-subscription/binary-amd64/proxmox-headers-7.0.14-30-pve_7.0.14-30_amd64.deb",
+        "iso_path": "/dists/trixie/pve/binary-amd64/proxmox-headers-7.0.14-30-pve_7.0.14-30_amd64.deb",
+        "provides_module_symvers": true,
+        "install_path": "/usr/src/linux-headers-7.0.14-30-pve"
+      },
+      "config": {
+        "CONFIG_CFG80211": "m",
+        "CONFIG_CFG80211_REQUIRE_SIGNED_REGDB": "y",
+        "CONFIG_CFG80211_USE_KERNEL_REGDB_KEYS": "y",
+        "CONFIG_CFG80211_CRDA_SUPPORT": "y",
+        "CONFIG_CFG80211_WEXT": "y",
+        "CONFIG_MAC80211": "m",
+        "CONFIG_RFKILL": "y",
+        "CONFIG_BRCMFMAC": "m",
+        "CONFIG_BRCMUTIL": "m",
+        "CONFIG_BRCMSMAC": "m",
+        "CONFIG_B43": "m",
+        "CONFIG_B43LEGACY": "m",
+        "CONFIG_BCMA": "m",
+        "CONFIG_SSB": "m",
+        "CONFIG_MODULE_SIG": "y",
+        "CONFIG_MODULE_SIG_ALL": "y",
+        "CONFIG_MODULE_SIG_SHA512": "y",
+        "CONFIG_MODULE_SIG_HASH": "sha512",
+        "CONFIG_MODULE_SIG_FORCE": "unset",
+        "CONFIG_MODULE_COMPRESS": "y",
+        "CONFIG_MODULE_COMPRESS_ZSTD": "y",
+        "CONFIG_SECURITY_LOCKDOWN_LSM": "y",
+        "CONFIG_LOCK_DOWN_IN_SECURE_BOOT": "y",
+        "CONFIG_LOCK_DOWN_KERNEL_FORCE_NONE": "y",
+        "CONFIG_SYSTEM_TRUSTED_KEYS": "",
+        "CONFIG_SYSTEM_REVOCATION_KEYS": "",
+        "CONFIG_DEBUG_INFO_BTF": "y",
+        "CONFIG_DEBUG_INFO_BTF_MODULES": "y",
+        "CONFIG_OBJTOOL": "y",
+        "shipped_modules_compression": "uncompressed ELF .ko despite CONFIG_MODULE_COMPRESS_ZSTD=y"
+      },
+      "secure_boot": {
+        "module_signature_enforced_without_secure_boot": false,
+        "unsigned_module_loads_non_secure_boot": true,
+        "unsigned_module_loads_with_secure_boot_lockdown": false,
+        "note": "CONFIG_MODULE_SIG_FORCE is unset so an unsigned wl.ko loads and taints the kernel on non-Secure-Boot boots. CONFIG_LOCK_DOWN_IN_SECURE_BOOT=y means UEFI Secure Boot activates lockdown and rejects unsigned modules; disable Secure Boot for this node or sign wl.ko with a key/MOK trusted by the booted shim/kernel before relying on Wi-Fi. Not yet verified on the Mac mini (T10)."
+      }
+    }
+  },
+  "driver": {
+    "selected": {
+      "name": "wl",
+      "package": "broadcom-sta",
+      "upstream_version": "6.30.223.271",
+      "proprietary": true,
+      "reason": "Only available driver with BCM4360 (14e4:43a0) support and cfg80211 scan/connect operations on Proxmox kernel 7.0.14-30-pve; builds cleanly and matches kernel modversions."
+    },
+    "alternatives_rejected": [
+      {
+        "driver": "brcmfmac (in-kernel, BRCMFMAC=m)",
+        "evidence": "modinfo brcmfmac.ko has 62 aliases and 0 contain 43a0; pve-firmware 3.18-9 has 117 /lib/firmware/brcm files with no brcmfmac4360*/43600 firmware (only 43602-pcie/4366b/4366c)."
+      },
+      {
+        "driver": "b43 (in-kernel, B43=m)",
+        "evidence": "modinfo b43.ko has 19 aliases and 0 direct 43a0 matches; bcma.ko claims 14e4:43a0 via alias pci:v000014E4d000043A0sv*sd*bc*sc*i*; BCM4360 rev-03 AC PHY is not supported by b43 (documented prior field evidence in docs/compatibility-audit.md)."
+      },
+      {
+        "driver": "bcma (in-kernel, BCMA=m)",
+        "evidence": "bcma.ko explicitly aliases PCI 14e4:43a0 and must be blacklisted so it cannot claim the device before wl."
+      },
+      {
+        "driver": "xZinio/bcm4360",
+        "evidence": "Third-party DKMS wrapper that still embeds Broadcom microcode; immature (v1.2.2, 2026-09), not hardware-validated for this target. Research alternative only."
+      }
+    ],
+    "source_package": {
+      "package": "broadcom-sta-dkms",
+      "version": "6.30.223.271-30~bpo13+1",
+      "suite": "Debian trixie-backports (non-free)",
+      "architecture": "amd64",
+      "filename": "broadcom-sta-dkms_6.30.223.271-30~bpo13+1_amd64.deb",
+      "url": "https://deb.debian.org/debian/pool/non-free/b/broadcom-sta/broadcom-sta-dkms_6.30.223.271-30~bpo13+1_amd64.deb",
+      "sha256": "9ec80b5bbd82dfa3bfc4babdeb5af99b1bbe29902a67547bbaf3c25b4b973a05",
+      "size": 1548192,
+      "source_package_files": {
+        "dsc": {
+          "filename": "broadcom-sta_6.30.223.271-30~bpo13+1.dsc",
+          "url": "https://deb.debian.org/debian/pool/non-free/b/broadcom-sta/broadcom-sta_6.30.223.271-30~bpo13+1.dsc",
+          "sha256": "d6c7939c38b9e05d39bf88fb59b99a96d9d2a37165c9347491e03299dd1e5644"
+        },
+        "debian_tar": {
+          "filename": "broadcom-sta_6.30.223.271-30~bpo13+1.debian.tar.xz",
+          "url": "https://deb.debian.org/debian/pool/non-free/b/broadcom-sta/broadcom-sta_6.30.223.271-30~bpo13+1.debian.tar.xz",
+          "sha256": "b8c3c30620ca2128be912399dd7cf58a942d18fcdce6a63aa05e9453ec49efa1"
+        },
+        "orig_tar": {
+          "filename": "broadcom-sta_6.30.223.271.orig.tar.xz",
+          "url": "https://deb.debian.org/debian/pool/non-free/b/broadcom-sta/broadcom-sta_6.30.223.271.orig.tar.xz",
+          "sha256": "8b539f173ab7092d34307b6306e22c6380df025a7f2483937374492a7aedb2dc"
+        }
+      },
+      "embedded_blob": "lib/wlc_hybrid.o_amd64 (7350128 bytes), linked into wl.ko; contains embedded firmware",
+      "license_file_in_deb": "usr/share/doc/broadcom-sta-dkms/copyright"
+    },
+    "patches": {
+      "local_patches": [],
+      "strategy": "Use Debian's pinned source tree (broadcom-sta-dkms 6.30.223.271-30~bpo13+1), which already has the Debian patch series applied; no repository-local patches are applied by build-wl.sh.",
+      "debian_source_version": "6.30.223.271-30~bpo13+1",
+      "debian_patch_count": 46,
+      "debian_series_sha256": "bb97f1202cc4ad87f905f58c87249ecc93b640e0951a51293410dc436fb7665a",
+      "debian_patch_archive_sha256": "b8c3c30620ca2128be912399dd7cf58a942d18fcdce6a63aa05e9453ec49efa1",
+      "key_kernel_compat_patches": [
+        "38-build-don-t-use-deprecated-EXTRA_-FLAGS.patch",
+        "39-wl-use-timer_delete-for-kernel-6.15.patch",
+        "41-wl-use-timer_container_of-for-kernel-6.16.patch",
+        "42-build-dirty-fix-for-the-linking.patch (objtool override)",
+        "43-wl-Adapt-to-linux-6.17-cfg80211-changes.patch (radio_idx)",
+        "44-wl-Do-not-flush-system-wide-queue.patch",
+        "46-linux71.patch"
+      ],
+      "build_script_source_guards": [
+        "Makefile contains 'wl.o: override objtool-enabled'",
+        "wl_cfg80211_hybrid.c contains radio_idx adaptations"
+      ],
+      "superseded": "Earlier trixie 6.30.223.271-26 source plus three repository-local patches failed on kernel 7.0.14-30-pve objtool unless delay-objtool was overridden; replaced by the backports source above and local patch files were removed.",
+      "tested_other_source": "broadcom-sta-dkms 6.30.223.271-33 (sid) also built cleanly against the same headers; not selected because 30~bpo13+1 targets trixie."
+    },
+    "build": {
+      "command": "bash drivers/broadcom-wl/build-wl.sh",
+      "package_command": "bash drivers/broadcom-wl/package-deb.sh /var/tmp/pwe-wlbuild/src/wl.ko /var/tmp/pwe-wlbuild/out /var/tmp/pwe-wlbuild/sta-x/usr/share/doc/broadcom-sta-dkms/copyright",
+      "workdir": "/var/tmp/pwe-wlbuild",
+      "input_verification": "SHA-256 verified on headers and broadcom-sta-dkms .deb before extraction; fails closed on missing/mismatched inputs or kernel config/source checks",
+      "post_build_checks": [
+        "wl.ko exists",
+        "modinfo vermagic matches 7.0.14-30-pve",
+        "modinfo depends includes cfg80211",
+        "modinfo alias includes pci:v*d*sv*sd*bc02sc80i*",
+        "modinfo license is MIXED/Proprietary",
+        "nm -u wl.ko has no request_firmware symbol"
+      ],
+      "verified_result": {
+        "wl_ko": "/var/tmp/pwe-wlbuild/src/wl.ko",
+        "wl_ko_sha256": "e7399b7a0230c141baa270468202e101078258ffae027c14af28cabe1ad068b0",
+        "wl_ko_size": 9941312,
+        "build_warnings": 2,
+        "build_errors": 0,
+        "deb": "/var/tmp/pwe-wlbuild/out/pve-broadcom-sta-wl_6.30.223.271-30~bpo13+1+pwe1_amd64.deb",
+        "deb_sha256": "52fab5f6fe982f966bd904ebc96976cf6feca0a95cb7d07a9989ae748f71a993",
+        "deb_size": 1958864,
+        "reproducibility": "Two consecutive runs with WORK=/var/tmp/pwe-wlbuild and the pinned toolchain produced identical wl.ko and .deb bytes; two direct package-deb.sh runs produced identical .deb bytes. The module embeds build paths in DWARF/__FILE__ strings, so a different WORK path changes the kernel module hash."
+      }
+    },
+    "module": {
+      "name": "wl",
+      "filename": "wl.ko",
+      "format": "ELF 64-bit LSB relocatable x86-64, not stripped, with debug_info",
+      "license": "MIXED/Proprietary",
+      "srcversion": "175752FEFE971305BD79EDD",
+      "vermagic": "7.0.14-30-pve SMP preempt mod_unload modversions ",
+      "depends": [
+        "cfg80211"
+      ],
+      "alias": [
+        "pci:v*d*sv*sd*bc02sc80i*"
+      ],
+      "parameters": [
+        "passivemode:int",
+        "wl_txq_thresh:int",
+        "oneonly:int",
+        "piomode:int",
+        "instance_base:int",
+        "nompc:int",
+        "intf_name:string"
+      ],
+      "external_firmware_declarations": [],
+      "embedded_firmware": true,
+      "depends_closure": {
+        "wl.ko": [
+          "cfg80211.ko"
+        ],
+        "cfg80211.ko": [],
+        "cfg80211_path": "/usr/lib/modules/7.0.14-30-pve/kernel/net/wireless/cfg80211.ko",
+        "cfg80211_modinfo": {
+          "depends": "",
+          "license": "GPL",
+          "firmware": [
+            "regulatory.db",
+            "regulatory.db.p7s"
+          ],
+          "alias": [
+            "net-pf-16-proto-16-family-nl80211"
+          ]
+        },
+        "not_required": [
+          "mac80211",
+          "libarc4",
+          "rfkill module (CONFIG_RFKILL=y is built-in)"
+        ]
+      },
+      "cfg80211_interfaces": "registers NL80211_IFTYPE_STATION and NL80211_IFTYPE_ADHOC with cfg80211_ops.scan/.connect/.disconnect/.set_wiphy_params; wpa_supplicant nl80211 is the intended driver backend (host-net emits wpa-driver nl80211)"
+    },
+    "deployment": {
+      "installer_live": {
+        "squashfs": "pve-installer.squashfs",
+        "module_path": "/usr/lib/modules/7.0.14-30-pve/updates/dkms/wl.ko",
+        "modprobe_blacklist_path": "/usr/lib/modprobe.d/pve-broadcom-sta-wl.conf",
+        "depmod_command": "depmod -b <extracted-installer-root> 7.0.14-30-pve",
+        "expected_modules_dep_line": "updates/dkms/wl.ko: kernel/net/wireless/cfg80211.ko",
+        "expected_modules_alias_line": "alias pci:v*d*sv*sd*bc02sc80i* wl",
+        "injection_script": "iso/inject-wl-installer.sh"
+      },
+      "installed_target": {
+        "deb_pool_path": "/proxmox/packages/pve-broadcom-sta-wl_6.30.223.271-30~bpo13+1+pwe1_amd64.deb",
+        "module_path": "/lib/modules/7.0.14-30-pve/updates/dkms/wl.ko",
+        "modprobe_blacklist_path": "/etc/modprobe.d/pve-broadcom-sta-wl.conf",
+        "modules_load_path": "/etc/modules-load.d/pve-broadcom-sta-wl.conf",
+        "modules_load_content": [
+          "wl"
+        ],
+        "license_path": "/usr/share/doc/pve-broadcom-sta-wl/copyright",
+        "postinst": "depmod -a 7.0.14-30-pve 2>/dev/null || depmod -a",
+        "depends": "proxmox-kernel-7.0 (= 7.0.14-30)",
+        "recommends": "wireless-regdb, wpasupplicant, iw, rfkill"
+      },
+      "initramfs": {
+        "required": false,
+        "reason": "Official /boot/initrd.img only mounts the ISO and the squashfs overlay, then switch_roots to /sbin/unconfigured.sh. It contains no cfg80211 and no wireless userspace. wl is loaded after switch_root by udev/modprobe from the pve-installer.squashfs overlay; firmware is embedded in wl.ko and regulatory.db lives in the overlay. Installed target root is local disk, so wl is not required in the target initramfs either; target modules-load/udev loads it after root mount.",
+        "contingency_only_if_pre_switch_root_wifi_needed": "Also inject cfg80211.ko + deps, wl.ko, depmod metadata and regulatory.db* into initrd /lib/modules and /lib/firmware; not done because no pre-switch_root network use exists."
+      }
+    }
+  },
+  "firmware": {
+    "driver_embedded": {
+      "required_external_files": [],
+      "embedded_in": "wl.ko (from prebuilt lib/wlc_hybrid.o_amd64 linked from broadcom-sta source)",
+      "evidence": [
+        "modinfo wl.ko has no firmware: entries",
+        "nm -u wl.ko contains no request_firmware symbol",
+        "source has no request_firmware calls in wl_linux.c/wl_cfg80211_hybrid.c",
+        "no .hcd firmware files shipped by broadcom-sta-dkms"
+      ],
+      "on_target_paths": "none beyond the module itself"
+    },
+    "regulatory_database": {
+      "package": "wireless-regdb",
+      "version": "2026.09.03-1~deb13u1",
+      "architecture": "all",
+      "filename": "wireless-regdb_2026.09.03-1~deb13u1_all.deb",
+      "url": "https://deb.debian.org/debian/pool/main/w/wireless-regdb/wireless-regdb_2026.09.03-1%7edeb13u1_all.deb",
+      "sha256": "a38e446ad81bc015c15d99e17af6c76ad1bafe507d2f28b869cbbbba86f94d55",
+      "size": 12548,
+      "license": "ISC",
+      "required_runtime_paths": [
+        "/lib/firmware/regulatory.db",
+        "/lib/firmware/regulatory.db.p7s"
+      ],
+      "usrmerge_actual_paths": [
+        "/usr/lib/firmware/regulatory.db",
+        "/usr/lib/firmware/regulatory.db.p7s"
+      ],
+      "package_files": [
+        "/usr/lib/firmware/regulatory.db-debian (6348 bytes, sha256 7e236caecd939c8ec98be4870bf30422f28ffef2565a38aaaa2d9ddabd0c2641)",
+        "/usr/lib/firmware/regulatory.db.p7s-debian (1118 bytes, sha256 a99178473a425a1e14cf821f18f9aef4c8f2a6582dfdc1d89b31e87b924765e1)",
+        "/usr/lib/firmware/regulatory.db-upstream (6348 bytes, sha256 7e236caecd939c8ec98be4870bf30422f28ffef2565a38aaaa2d9ddabd0c2641)",
+        "/usr/lib/firmware/regulatory.db.p7s-upstream (1085 bytes, sha256 50332f0db09b8bcc719235ec4985c27377f2cc2f42abb7b5dcf951866c5a888a)"
+      ],
+      "selected_variant": "debian",
+      "signature": {
+        "debian_variant_signer": "CN=benh@debian.org",
+        "upstream_variant_signer": "CN=wens",
+        "trusted_keys_compiled_in_cfg80211_ko": [
+          "benh@debian.org",
+          "sforshee"
+        ],
+        "evidence": "cfg80211.ko contains strings 'benh@debian.org' and 'sforshee' alongside builtin_regdb_keys; CONFIG_CFG80211_REQUIRE_SIGNED_REGDB=y and CONFIG_CFG80211_USE_KERNEL_REGDB_KEYS=y; modinfo cfg80211 declares firmware regulatory.db and regulatory.db.p7s."
+      },
+      "installer_live_layout": {
+        "copy_files": [
+          "/usr/lib/firmware/regulatory.db-debian",
+          "/usr/lib/firmware/regulatory.db.p7s-debian"
+        ],
+        "symlinks": [
+          "/usr/lib/firmware/regulatory.db -> regulatory.db-debian",
+          "/usr/lib/firmware/regulatory.db.p7s -> regulatory.db.p7s-debian"
+        ],
+        "note": "/lib is a symlink to usr/lib in the merged live overlay, so cfg80211's /lib/firmware/regulatory.db path resolves to these files; do not depend on update-alternatives in the live squashfs."
+      },
+      "installed_target_layout": {
+        "mechanism": "Installing the wireless-regdb .deb runs its postinst, which registers update-alternatives and creates /lib/firmware/regulatory.db -> /etc/alternatives/regulatory.db -> /lib/firmware/regulatory.db-debian and the .p7s pair.",
+        "verification_paths": [
+          "/lib/firmware/regulatory.db",
+          "/lib/firmware/regulatory.db.p7s",
+          "/etc/alternatives/regulatory.db",
+          "/etc/alternatives/regulatory.db.p7s"
+        ]
+      }
+    },
+    "other_firmware": {
+      "pve_firmware_package": {
+        "name": "pve-firmware",
+        "version": "3.18-9",
+        "filename": "pve-firmware_3.18-9_all.deb",
+        "sha256": "ec17ea39a03dd0f017df9791f17e8d61fe2b8d41e4da129bdc66c5686a0d0bc0",
+        "size": 270912828,
+        "already_in_iso_pool": true,
+        "brcm_file_count": 117,
+        "brcmfmac4360_firmware_present": false,
+        "regulatory_db_present": false,
+        "conflicts": "firmware-brcm80211, firmware-iwlwifi, firmware-linux-free, firmware-linux-nonfree and other Debian firmware packages; do not add those packages"
+      }
+    }
+  },
+  "userspace": {
+    "selected_stack": "wpa_supplicant 2.10 + iw 6.9 + rfkill 2.41.5 + wireless-regdb 2026.09.03 + ifupdown2 wpa-* hook (target) + isc-dhcp-client (live/target)",
+    "rationale": [
+      "installer/wifi backend already invokes iw, wpa_supplicant, wpa_cli, wpa_passphrase, rfkill, dhclient and dhclient",
+      "host-net persistence writes ifupdown2 wpa-* options requiring wpasupplicant's /etc/network/if-*.d hooks and /etc/wpa_supplicant/functions.sh",
+      "NetworkManager rejected: not in ISO/target pool, would duplicate ifupdown2/Proxmox network management, increases dependency closure",
+      "iwd rejected: absent from ISO, dormant unconfigured.sh handle_wireless expects /usr/libexec/iwd and does not match existing wpa_supplicant backend"
+    ],
+    "installer_live_required_files": {
+      "binaries": [
+        "/usr/sbin/wpa_supplicant (from wpasupplicant 2:2.10-24+deb13u2)",
+        "/usr/sbin/wpa_cli (from wpasupplicant)",
+        "/usr/sbin/wpa_action (from wpasupplicant; shell script)",
+        "/usr/bin/wpa_passphrase (from wpasupplicant)",
+        "/usr/sbin/iw (from iw 6.9-1)",
+        "/usr/sbin/rfkill (from rfkill 2.41.5-0+deb13u1)"
+      ],
+      "shared_libraries_not_already_in_live_overlay": [
+        "/usr/lib/x86_64-linux-gnu/libnl-3.so.200 -> libnl-3.so.200.26.0 (libnl-3-200 3.7.0-2)",
+        "/usr/lib/x86_64-linux-gnu/libnl-3.so.200.26.0",
+        "/usr/lib/x86_64-linux-gnu/libnl-genl-3.so.200 -> libnl-genl-3.so.200.26.0 (libnl-genl-3-200 3.7.0-2)",
+        "/usr/lib/x86_64-linux-gnu/libnl-genl-3.so.200.26.0",
+        "/usr/lib/x86_64-linux-gnu/libnl-route-3.so.200 -> libnl-route-3.so.200.26.0 (libnl-route-3-200 3.7.0-2)",
+        "/usr/lib/x86_64-linux-gnu/libnl-route-3.so.200.26.0",
+        "/usr/lib/x86_64-linux-gnu/libpcsclite.so.1 (libpcsclite1 2.3.3-1)",
+        "/usr/lib/x86_64-linux-gnu/libpcsclite_real.so.1 (libpcsclite1 2.3.3-1)"
+      ],
+      "optional_libnl_config": [
+        "/etc/libnl-3/classid",
+        "/etc/libnl-3/pktloc"
+      ],
+      "shared_libraries_already_available_in_live_overlay": [
+        "libc.so.6, libm.so.6 (base libc6 2.41-12+deb13u5)",
+        "libdbus-1.so.3 (base libdbus-1-3 1.16.2-2)",
+        "libreadline.so.8 (base libreadline8t64 8.2-6)",
+        "libssl.so.3, libcrypto.so.3 (base libssl3t64 3.5.9-1~deb13u1)",
+        "libsmartcols.so.1 (base libsmartcols1 2.41.5-0+deb13u1)"
+      ],
+      "firmware_files": [
+        "/usr/lib/firmware/regulatory.db-debian",
+        "/usr/lib/firmware/regulatory.db.p7s-debian",
+        "/usr/lib/firmware/regulatory.db -> regulatory.db-debian",
+        "/usr/lib/firmware/regulatory.db.p7s -> regulatory.db.p7s-debian"
+      ],
+      "not_needed_in_live_overlay": [
+        "/etc/wpa_supplicant/* (installer backend writes its own temp config under /run/proxmox-wifi)"
+      ]
+    },
+    "installed_target_required_files": {
+      "from_wpasupplicant_package": [
+        "/usr/sbin/wpa_supplicant",
+        "/usr/sbin/wpa_cli",
+        "/usr/sbin/wpa_action",
+        "/usr/bin/wpa_passphrase",
+        "/etc/wpa_supplicant/functions.sh",
+        "/etc/wpa_supplicant/ifupdown.sh",
+        "/etc/wpa_supplicant/action_wpa.sh",
+        "/etc/network/if-pre-up.d/wpasupplicant -> ../../wpa_supplicant/ifupdown.sh",
+        "/etc/network/if-up.d/wpasupplicant -> ../../wpa_supplicant/ifupdown.sh",
+        "/etc/network/if-down.d/wpasupplicant -> ../../wpa_supplicant/ifupdown.sh",
+        "/etc/network/if-post-down.d/wpasupplicant -> ../../wpa_supplicant/ifupdown.sh"
+      ],
+      "from_iw_package": [
+        "/usr/sbin/iw"
+      ],
+      "from_rfkill_package": [
+        "/usr/sbin/rfkill"
+      ],
+      "from_wireless_regdb_package": [
+        "/usr/lib/firmware/regulatory.db-debian",
+        "/usr/lib/firmware/regulatory.db.p7s-debian",
+        "/usr/lib/firmware/regulatory.db-upstream",
+        "/usr/lib/firmware/regulatory.db.p7s-upstream",
+        "/lib/firmware/regulatory.db (update-alternatives -> regulatory.db-debian)",
+        "/lib/firmware/regulatory.db.p7s (update-alternatives -> regulatory.db.p7s-debian)"
+      ],
+      "from_libnl_genl_and_libpcsclite": [
+        "/usr/lib/x86_64-linux-gnu/libnl-genl-3.so.200*",
+        "/usr/lib/x86_64-linux-gnu/libpcsclite.so.1",
+        "/usr/lib/x86_64-linux-gnu/libpcsclite_real.so.1"
+      ],
+      "already_present_in_target_pool_or_base": [
+        "/usr/lib/x86_64-linux-gnu/libnl-3.so.200* (pool libnl-3-200)",
+        "/usr/lib/x86_64-linux-gnu/libnl-route-3.so.200* (pool libnl-route-3-200)",
+        "base libc6/libdbus-1-3/libreadline8t64/libssl3t64/libsmartcols1/adduser"
+      ]
+    }
+  },
+  "packages": {
+    "target_pool_add": [
+      {
+        "name": "pve-broadcom-sta-wl",
+        "version": "6.30.223.271-30~bpo13+1+pwe1",
+        "architecture": "amd64",
+        "filename": "pve-broadcom-sta-wl_6.30.223.271-30~bpo13+1+pwe1_amd64.deb",
+        "source": "local build via drivers/broadcom-wl/build-wl.sh",
+        "sha256": "52fab5f6fe982f966bd904ebc96976cf6feca0a95cb7d07a9989ae748f71a993",
+        "size": 1958864,
+        "depends": "proxmox-kernel-7.0 (= 7.0.14-30)",
+        "recommends": "wireless-regdb, wpasupplicant, iw, rfkill",
+        "redistributable": false,
+        "note": "Local artifact only; hash corresponds to WORK=/var/tmp/pwe-wlbuild with pinned toolchain. Do not commit or publish this .deb."
+      },
+      {
+        "name": "wpasupplicant",
+        "version": "2:2.10-24+deb13u2",
+        "architecture": "amd64",
+        "filename": "wpasupplicant_2.10-24+deb13u2_amd64.deb",
+        "url": "https://security.debian.org/debian-security/pool/updates/main/w/wpa/wpasupplicant_2.10-24%2bdeb13u2_amd64.deb",
+        "sha256": "016671b1ff95e71dede3160c73f5929418c4a49ca8423e9a01557c0fd3e87b91",
+        "size": 1427508,
+        "depends": "libc6 (>= 2.34), libdbus-1-3 (>= 1.10), libnl-3-200 (>= 3.2.21), libnl-genl-3-200 (>= 3.2.7), libnl-route-3-200 (>= 3.4.0), libpcsclite1 (>= 1.0.0), libreadline8t64 (>= 6.0), libssl3t64 (>= 3.0.0), adduser",
+        "redistributable": true
+      },
+      {
+        "name": "iw",
+        "version": "6.9-1",
+        "architecture": "amd64",
+        "filename": "iw_6.9-1_amd64.deb",
+        "url": "https://deb.debian.org/debian/pool/main/i/iw/iw_6.9-1_amd64.deb",
+        "sha256": "61c0848fe4c98718f1f1ad7526ae4858d91f85e3139f0e723bed4bc2aa729422",
+        "size": 106300,
+        "depends": "libc6 (>= 2.34), libnl-3-200 (>= 3.2.7), libnl-genl-3-200 (>= 3.2.7)",
+        "redistributable": true
+      },
+      {
+        "name": "rfkill",
+        "version": "2.41.5-0+deb13u1",
+        "architecture": "amd64",
+        "filename": "rfkill_2.41.5-0+deb13u1_amd64.deb",
+        "url": "https://deb.debian.org/debian/pool/main/u/util-linux/rfkill_2.41.5-0%2bdeb13u1_amd64.deb",
+        "sha256": "a3aa5a05997bed2b306168b0281226300fc816486537fa240861494058adbaad",
+        "size": 43944,
+        "depends": "libc6 (>= 2.38), libsmartcols1 (= 2.41.5-0+deb13u1)",
+        "redistributable": true
+      },
+      {
+        "name": "wireless-regdb",
+        "version": "2026.09.03-1~deb13u1",
+        "architecture": "all",
+        "filename": "wireless-regdb_2026.09.03-1~deb13u1_all.deb",
+        "url": "https://deb.debian.org/debian/pool/main/w/wireless-regdb/wireless-regdb_2026.09.03-1%7edeb13u1_all.deb",
+        "sha256": "a38e446ad81bc015c15d99e17af6c76ad1bafe507d2f28b869cbbbba86f94d55",
+        "size": 12548,
+        "depends": "",
+        "redistributable": true
+      },
+      {
+        "name": "libnl-genl-3-200",
+        "version": "3.7.0-2",
+        "architecture": "amd64",
+        "filename": "libnl-genl-3-200_3.7.0-2_amd64.deb",
+        "url": "https://deb.debian.org/debian/pool/main/libn/libnl3/libnl-genl-3-200_3.7.0-2_amd64.deb",
+        "sha256": "8f2f81ef4c6f8636f0b0cb2ff40b3c54a497d121f49c485620ae43c94782cd94",
+        "size": 18136,
+        "depends": "libnl-3-200 (= 3.7.0-2), libc6 (>= 2.4)",
+        "redistributable": true
+      },
+      {
+        "name": "libpcsclite1",
+        "version": "2.3.3-1",
+        "architecture": "amd64",
+        "filename": "libpcsclite1_2.3.3-1_amd64.deb",
+        "url": "https://deb.debian.org/debian/pool/main/p/pcsc-lite/libpcsclite1_2.3.3-1_amd64.deb",
+        "sha256": "a8bc4725549060d1e696d358e32a3699d947d5381871553a290389830bebccbd",
+        "size": 55248,
+        "depends": "libc6 (>= 2.34)",
+        "redistributable": true
+      }
+    ],
+    "target_pool_already_present": [
+      {
+        "name": "libnl-3-200",
+        "version": "3.7.0-2",
+        "filename": "libnl-3-200_3.7.0-2_amd64.deb",
+        "sha256": "ce5c153953016be42def7b105f37d55eae07a9608d1dfe6bcb03cc017fc384cb",
+        "size": 59432
+      },
+      {
+        "name": "libnl-route-3-200",
+        "version": "3.7.0-2",
+        "filename": "libnl-route-3-200_3.7.0-2_amd64.deb",
+        "sha256": "1c8c95542688996cff8e954583642b10a3bd78b69954f565fda62144c2bc3897",
+        "size": 181704
+      },
+      {
+        "name": "proxmox-kernel-7.0",
+        "version": "7.0.14-30",
+        "filename": "proxmox-kernel-7.0_7.0.14-30_amd64.deb",
+        "sha256": "d3be2bb6de4547c8c9e97b27b937eaa9cd9de948ac7dc096b7fb3bae9190ad1f",
+        "size": 30516
+      },
+      {
+        "name": "proxmox-kernel-7.0.14-30-pve-signed",
+        "version": "7.0.14-30",
+        "filename": "proxmox-kernel-7.0.14-30-pve-signed_7.0.14-30_amd64.deb",
+        "sha256": "4544494cc59991c2ff3da0b413283aacec7916c945a577a7533774b02a937037",
+        "size": 131388768
+      },
+      {
+        "name": "pve-firmware",
+        "version": "3.18-9",
+        "filename": "pve-firmware_3.18-9_all.deb",
+        "sha256": "ec17ea39a03dd0f017df9791f17e8d61fe2b8d41e4da129bdc66c5686a0d0bc0",
+        "size": 270912828
+      }
+    ],
+    "target_satisfied_by_pve_base": [
+      "libc6 2.41-12+deb13u5",
+      "libdbus-1-3 1.16.2-2",
+      "libreadline8t64 8.2-6",
+      "libssl3t64 3.5.9-1~deb13u1",
+      "libsmartcols1 2.41.5-0+deb13u1",
+      "adduser 3.152",
+      "kmod 34.2-2 (depmod, modprobe)",
+      "dpkg (update-alternatives for wireless-regdb postinst)"
+    ],
+    "dependency_closure_check": {
+      "wpasupplicant": "all Depends satisfied by base (libc6, libdbus-1-3, libreadline8t64, libssl3t64, adduser), target pool (libnl-3-200, libnl-route-3-200), or added packages (libnl-genl-3-200, libpcsclite1); Breaks network-manager applies only to absent network-manager",
+      "iw": "libc6 base + libnl-3-200 pool + libnl-genl-3-200 added",
+      "rfkill": "libc6 base + libsmartcols1 base exact version 2.41.5-0+deb13u1",
+      "wireless-regdb": "no Depends",
+      "libnl-genl-3-200": "libnl-3-200 pool exact 3.7.0-2 + libc6 base",
+      "libpcsclite1": "libc6 base",
+      "pve-broadcom-sta-wl": "proxmox-kernel-7.0 (= 7.0.14-30) already in pool; it pulls pve-firmware and signed kernel already in pool",
+      "result": "dependency-closed for extract_data() dpkg --force-depends installation; no apt resolution needed"
+    },
+    "build_environment_notes": "No new packages beyond the T1 Debian 13.5 build environment are needed: build-essential, gcc 14.2.0-19, make 4.4.1, bc, dpkg-dev/dpkg-deb 1.22.22, curl, ca-certificates and binutils/nm are in build/versions/debian-13.5.tsv; kmod 34.2-2 (modinfo/modprobe) and xz-utils are present in the Debian trixie base image and target pve-base (kmod is not listed explicitly in the T1 lock file)."
+  },
+  "autoload_and_blacklist_rules": {
+    "blacklist_modules": [
+      "b43",
+      "b43legacy",
+      "b44",
+      "bcma",
+      "brcm80211",
+      "brcmsmac",
+      "brcmfmac",
+      "brcmutil",
+      "ssb"
+    ],
+    "blacklist_rationale": "bcma explicitly matches PCI 14e4:43a0 and would claim BCM4360 first; b43/b43legacy need bcma/ssb; brcmfmac has no BCM4360 alias/firmware; b44 is unrelated Broadcom Ethernet; do not blacklist tg3 (Mac mini Ethernet fallback).",
+    "installer_live": {
+      "blacklist_file": "/usr/lib/modprobe.d/pve-broadcom-sta-wl.conf",
+      "modules_load_file": null,
+      "autoload_mechanism": "depmod regenerates modules.alias with 'alias pci:v*d*sv*sd*bc02sc80i* wl'; unconfigured.sh starts udev and triggers device events after switch_root, which modprobes the PCI modalias. The Wi-Fi stage may explicitly run 'modprobe wl' before detection for determinism."
+    },
+    "installed_target": {
+      "blacklist_file": "/etc/modprobe.d/pve-broadcom-sta-wl.conf",
+      "modules_load_file": "/etc/modules-load.d/pve-broadcom-sta-wl.conf",
+      "modules_load_content": "wl",
+      "autoload_mechanism": "systemd-modules-load reads /etc/modules-load.d/pve-broadcom-sta-wl.conf at boot; udev also autoloads wl from the PCI modalias via modules.alias; package postinst runs depmod for 7.0.14-30-pve."
+    }
+  },
+  "integration_instructions_for_T4": {
+    "live_installer_squashfs": [
+      "Apply iso/inject-wl-installer.sh <extracted-pve-installer-dir> /var/tmp/pwe-wlbuild/src/wl.ko; it installs usr/lib/modules/7.0.14-30-pve/updates/dkms/wl.ko, writes usr/lib/modprobe.d/pve-broadcom-sta-wl.conf, creates lib -> usr/lib if absent, runs depmod -b and fails closed on vermagic/dependency/alias mismatch.",
+      "Copy the live-required userspace files listed in userspace.installer_live_required_files into the same extracted installer tree (from the pinned packages in packages.target_pool_add).",
+      "Install regulatory.db-debian and regulatory.db.p7s-debian under usr/lib/firmware and create relative symlinks regulatory.db -> regulatory.db-debian and regulatory.db.p7s -> regulatory.db.p7s-debian; do not run update-alternatives inside the squashfs.",
+      "Do not add wl/firmware to /boot/initrd.img; the live overlay is the correct runtime root after switch_root.",
+      "Rebuild pve-installer.squashfs with the T2 documented squashfs options (zstd level 19, 1 MiB block, xattrs) when T8 repacks the ISO."
+    ],
+    "installed_target_pool": [
+      "Add the seven .deb files in packages.target_pool_add to /proxmox/packages (pve-broadcom-sta-wl is built locally and kept out of Git).",
+      "Append matching stanzas to /proxmox/packages/Packages (Filename ./<name>, Size, MD5sum, SHA1, SHA256) so the index stays consistent with the pool; extract_data() globs .deb files directly and does not parse Packages.",
+      "Do not add firmware-brcm80211/firmware-iwlwifi/firmware-linux-free/firmware-linux-nonfree; pve-firmware 3.18-9 Conflicts/Replaces them.",
+      "Do not name added packages with prefixes skipped by extract_data(): grub-pc_*, grub-efi-*_*, proxmox-grub*, proxmox-secure-boot-support_*, proxmox-first-boot*. All selected package names are safe.",
+      "After install extract_data() regenerates target initramfs and bootloader; pve-broadcom-sta-wl postinst and wireless-regdb postinst run during dpkg configure -a in the chroot. Verify target files under /target before unmounting (checklist in docs/wifi-driver.md)."
+    ],
+    "target_persistent_network_handoff": [
+      "T5/T6 write /target/etc/network/interfaces.d/zz-proxmox-wifi (mode 0600) or edit management stanza using ifupdown2 wpa-* options; wpasupplicant package provides the hooks those options require.",
+      "T5/T6 pin interface name with /etc/systemd/network/10-proxmox-wifi.link (MAC match) as in host-net; do not bridge wlan interface into vmbr0.",
+      "Keep /etc/modprobe.d and /etc/modules-load.d files written by pve-broadcom-sta-wl package; do not overwrite them in persistence hook.",
+      "Kernel updates on the installed system orphan wl.ko for the new kernel; rebuild pve-broadcom-sta-wl against the new proxmox-headers or hold kernel package."
+    ]
+  },
+  "licenses_and_redistribution": {
+    "broadcom_wl": {
+      "license": "Broadcom Corporation Software License Agreement (proprietary, non-free; Debian non-free/broadcom-sta)",
+      "key_terms": "Section 2.1 grants reproduction/distribution of the Software complete and unmodified only for use with a Broadcom Product; 2.3 requires distribution under this Agreement with a copy of the Agreement; 2.4 requires preserving Broadcom copyright/trademark notices; 2.6 prohibits reverse engineering.",
+      "packaging_license": "Debian packaging files are public domain or MIT (Debian copyright).",
+      "redistribution_status": "DO NOT redistribute compiled wl.ko/.deb or an ISO containing them without explicit legal review and inclusion of the full Broadcom license text. Reproduce locally with build-wl.sh. Applying kernel-compatibility patches modifies the source; binaries built from patched source must be treated as non-redistributable. Debian's archive distribution terms do not automatically extend to a third-party ISO.",
+      "practical_rule": "No wl.ko/.deb in Git; no published ISO/release asset with wl.ko without user approval/legal sign-off; /usr/share/doc/pve-broadcom-sta-wl/copyright in the local package contains the full Broadcom Agreement."
+    },
+    "embedded_firmware": {
+      "license": "same Broadcom Software License Agreement; part of lib/wlc_hybrid.o_amd64",
+      "redistribution_status": "same as wl driver; no separate firmware file added to live or target; do not extract or publish",
+      "note": "No external BCM4360 firmware is used by wl."
+    },
+    "wireless_regdb": {
+      "license": "ISC (wireless-regdb)",
+      "redistribution_status": "redistributable under ISC; include copyright/changelog via package/docs",
+      "source": "Debian wireless-regdb 2026.09.03-1~deb13u1"
+    },
+    "userspace_packages": {
+      "wpasupplicant": "BSD-3-clause or GPL-2 (hostapd/wpa_supplicant), redistributable",
+      "iw": "ISC, redistributable",
+      "rfkill": "GPL-2+ (util-linux), redistributable",
+      "libnl": "LGPL-2.1 (libnl), redistributable",
+      "libpcsclite1": "BSD-3-clause / ISC / MIT (pcsc-lite), redistributable",
+      "pve_firmware": "already in official Proxmox ISO; not added by this project"
+    },
+    "secure_boot_signing": "Signing wl.ko with a key/MOK would not change Broadcom source licensing; same redistribution constraint applies to signed binary."
+  },
+  "verification_checklist_reference": {
+    "doc": "docs/wifi-driver.md",
+    "live_checks": [
+      "modinfo wl.ko shows vermagic 7.0.14-30-pve, depends cfg80211, alias pci:v*d*sv*sd*bc02sc80i*, license MIXED/Proprietary, no firmware: entries",
+      "depmod -b <root> 7.0.14-30-pve; grep '^updates/dkms/wl\\.ko:.*cfg80211.ko' modules.dep; grep 'pci:v*d*sv*sd*bc02sc80i* wl' modules.alias",
+      "modprobe --show-depends wl prints cfg80211.ko then wl.ko; modprobe wl; lsmod | grep '^wl '",
+      "dmesg | grep -Ei 'wl|cfg80211|regulatory' (taint/license notice; cfg80211 loads signed regulatory.db; no firmware request failure; regulatory.db signature valid)",
+      "lspci -nnk shows 14e4:43a0 (Macmini7,1 106b:013b) with Kernel driver in use: wl",
+      "ip link; iw dev; ls -l /sys/class/net/*/wireless; rfkill list",
+      "iw dev <iface> scan; wpa_supplicant/wpa_cli or pwe-wifi-stage.sh connect WPA2-PSK; wpa_state=COMPLETED; DHCP address/default route/DNS; ping/connectivity check",
+      "blacklists present in /usr/lib/modprobe.d and bcma/b43/brcmfmac not loaded"
+    ],
+    "installed_checks": [
+      "target files: /lib/modules/7.0.14-30-pve/updates/dkms/wl.ko, /etc/modprobe.d/pve-broadcom-sta-wl.conf, /etc/modules-load.d/pve-broadcom-sta-wl.conf, /lib/firmware/regulatory.db + .p7s",
+      "dpkg-query shows wpasupplicant, iw, rfkill, wireless-regdb, libnl-genl-3-200, libpcsclite1, pve-broadcom-sta-wl installed",
+      "chroot /target depmod -n 7.0.14-30-pve; chroot /target modprobe --show-depends wl; modinfo -k 7.0.14-30-pve wl",
+      "after reboot: lsmod | grep '^wl '; dmesg | grep -Ei 'wl|cfg80211|regulatory'; ip link; iw dev; wpa_cli -i <iface> status; ip route; web UI https://<host>:8006 reachable over Wi-Fi",
+      "lsmod shows no bcma/b43/brcmfmac; Ethernet fallback interface remains usable",
+      "Secure Boot check: if UEFI Secure Boot is active, unsigned wl.ko load fails under lockdown; disable Secure Boot or provision signed module/MOK"
+    ],
+    "hardware_gap": "All static/build/module-resolution checks pass on WSL Debian 13.5 using official Proxmox headers; actual BCM4360 module load, firmware bring-up, scan and WPA2 association require the physical Macmini7,1 (T10) or PCI passthrough test and are not yet observed."
+  },
+  "open_risks_and_unverified": [
+    "No physical Mac mini or VM with BCM4360 passthrough was available in T3: modprobe/load/scan/association on real wl hardware remains unverified until T9/T10.",
+    "Secure Boot on the Mac mini (lockdown rejects unsigned modules) is unverified; test at T10 and document fixed prerequisite.",
+    "Kernel updates orphan the prebuilt wl.ko; must rebuild pve-broadcom-sta-wl for each new proxmox-kernel version or hold kernel upgrades on Wi-Fi-only nodes.",
+    "wl runtime stability on kernel 7.0 carries historical risk; maintain Ethernet fallback and document rollback.",
+    "Broadcom licensing blocks publishing compiled wl.ko/.deb or custom ISO containing them without legal review; local rebuild only.",
+    "wpa_supplicant nl80211 is the documented default; if association fails on hardware, test legacy wext backend before changing installer/persistence templates.",
+    "wireless-regdb update-alternatives postinst must execute during target dpkg configure; live squashfs uses direct relative symlinks instead."
+  ]
+}

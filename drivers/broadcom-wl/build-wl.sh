@@ -1,66 +1,143 @@
 #!/bin/bash
-# Reproducible build of wl.ko for Proxmox kernel 7.0.14-30-pve
-# Run inside WSL Ubuntu (or any Debian 13-ish env) with: gcc, make, patch, dpkg-deb, wget
+# Reproducible build of the Broadcom wl (broadcom-sta) driver and its
+# installable .deb for the Proxmox VE 9.3-1 kernel 7.0.14-30-pve.
+#
+# Pinned inputs (verified by SHA-256 on every run):
+#   - proxmox-headers-7.0.14-30-pve_7.0.14-30_amd64.deb
+#       https://download.proxmox.com/debian/dists/trixie/pve-no-subscription/binary-amd64/
+#       (identical bytes are on the official ISO at
+#        /dists/trixie/pve/binary-amd64/proxmox-headers-7.0.14-30-pve_7.0.14-30_amd64.deb)
+#   - broadcom-sta-dkms_6.30.223.271-30~bpo13+1_amd64.deb
+#       https://deb.debian.org/debian/pool/non-free/b/broadcom-sta/
+#       Debian trixie-backports non-free source tree, already carrying the
+#       Debian patch series through Linux 7.1 (timer, cfg80211, objtool fixes).
+#
+# The build runs in a fixed absolute directory (WORK=/var/tmp/pwe-wlbuild) so
+# output is bit-identical across reruns with the same toolchain; the module
+# embeds its build path in DWARF and __FILE__ strings. Override WORK only for
+# non-bit-reproducible local experiments.
+#
+# Outputs:
+#   $WORK/src/wl.ko
+#   $WORK/out/pve-broadcom-sta-wl_6.30.223.271-30~bpo13+1+pwe1_amd64.deb
+#   $WORK/build.log
+#
+# Requires Debian 13 (or WSL2 Debian 13): build-essential, gcc, make, bc,
+# dpkg-dev, curl, ca-certificates, binutils (modinfo from kmod is also used
+# for post-build checks). No root privileges are required.
 set -euo pipefail
 
-KVER="7.0.14-30-pve"
 KREL="7.0.14-30"
-HDR_DEB_URL="http://download.proxmox.com/debian/dists/trixie/pve-no-subscription/binary-amd64/proxmox-headers-${KREL}-pve_${KREL}_amd64.deb"
-HDR_SHA256="1ef90c57361289f5671c602a29f98e6ebf5d58d09934dbc149d8f4f0ad4f7238"
-STA_VERSION="6.30.223.271"
+KVER="${KREL}-pve"
 
-WORK="${WORK:-$HOME/wlbuild}"
-PATCHES_DIR="$(cd "$(dirname "$0")" && pwd)/patches"
+HEADERS_DEB="proxmox-headers-${KVER}_${KREL}_amd64.deb"
+HEADERS_URL="https://download.proxmox.com/debian/dists/trixie/pve-no-subscription/binary-amd64/${HEADERS_DEB}"
+HEADERS_SHA256="1ef90c57361289f5671c602a29f98e6ebf5d58d09934dbc149d8f4f0ad4f7238"
 
-mkdir -p "$WORK"
-cd "$WORK"
+STA_UPSTREAM_VERSION="6.30.223.271"
+STA_PKG_VERSION="6.30.223.271-30~bpo13+1"
+STA_DEB="broadcom-sta-dkms_${STA_PKG_VERSION}_amd64.deb"
+STA_URL="https://deb.debian.org/debian/pool/non-free/b/broadcom-sta/${STA_DEB}"
+STA_SHA256="9ec80b5bbd82dfa3bfc4babdeb5af99b1bbe29902a67547bbaf3c25b4b973a05"
 
-# 1. Kernel headers (provides Module.symvers for modversions CRCs)
-if [ ! -d kern ]; then
-  wget -q "$HDR_DEB_URL" -O proxmox-headers.deb
-  echo "$HDR_SHA256  proxmox-headers.deb" | sha256sum -c -
-  dpkg-deb -x proxmox-headers.deb hdr
-  mv "hdr/usr/src/linux-headers-${KVER}" kern
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+WORK="${WORK:-/var/tmp/pwe-wlbuild}"
+CACHE="${WORK}/cache"
+
+MODINFO_BIN="${MODINFO_BIN:-}"
+if [ -z "$MODINFO_BIN" ]; then
+  MODINFO_BIN="$(command -v modinfo || true)"
+  [ -n "$MODINFO_BIN" ] || MODINFO_BIN=/usr/sbin/modinfo
+fi
+NM_BIN="${NM_BIN:-}"
+if [ -z "$NM_BIN" ]; then
+  NM_BIN="$(command -v nm || true)"
+  [ -n "$NM_BIN" ] || NM_BIN=/usr/bin/nm
 fi
 
-# 2. broadcom-sta source. Preferred: Debian trixie non-free deb.
-#    Fallback: /usr/src/broadcom-sta-${STA_VERSION} (broadcom-sta-dkms installed)
-if [ ! -d src ]; then
-  mkdir -p debs
-  if ! ls debs/broadcom-sta-dkms_*.deb >/dev/null 2>&1; then
-    # resolve current trixie version from Packages index
-    curl -fsSL http://ftp.debian.org/debian/dists/trixie/non-free/binary-amd64/Packages.gz \
-      | zcat | awk '/^Package: broadcom-sta-dkms$/{f=1} f&&/^Filename:/{print $2; exit}' \
-      > /tmp/sta-filename.txt
-    FN=$(cat /tmp/sta-filename.txt)
-    curl -fsSL "http://ftp.debian.org/debian/${FN}" -o "debs/$(basename "$FN")"
-    dpkg-deb -x "debs/$(basename "$FN")" debs/stax
-    cp -a "debs/stax/usr/src/broadcom-sta-${STA_VERSION}" src
-  else
-    dpkg-deb -x debs/broadcom-sta-dkms_*.deb debs/stax
-    cp -a "debs/stax/usr/src/broadcom-sta-${STA_VERSION}" src
-  fi
-fi
+fail() {
+  echo "build-wl.sh: $*" >&2
+  exit 1
+}
 
-# 3. Apply patches (idempotent-ish: skip if already applied)
-cd src
-for p in "$PATCHES_DIR"/*.patch; do
-  if patch -p1 -R --dry-run < "$p" >/dev/null 2>&1; then
-    echo "already applied: $p"
-  elif patch -p1 --dry-run < "$p" >/dev/null 2>&1; then
-    patch -p1 < "$p"
-  else
-    echo "FAILED to apply $p" >&2; exit 1
-  fi
+for tool in curl sha256sum dpkg-deb make gcc nproc "$MODINFO_BIN" "$NM_BIN"; do
+  command -v "$tool" >/dev/null 2>&1 || [ -x "$tool" ] || fail "required tool not found: $tool"
 done
 
-# prebuilt wlc_hybrid object must be linked as a normal object
-cp -n lib/wlc_hybrid.o_amd64 lib/wlc_hybrid_shipped.o 2>/dev/null || true
+mkdir -p "$CACHE"
 
-# 4. Build. delay-objtool= skips objtool on the final wl.o link because the
-#    prebuilt wlc_hybrid blob has no ORC/IBT annotations.
-make KBUILD_DIR="$WORK/kern" delay-objtool= -j"$(nproc)"
+fetch_verified() {
+  local url="$1" file="$2" sha="$3" dest="$CACHE/$2"
+  if [ ! -f "$dest" ] || ! printf '%s  %s\n' "$sha" "$dest" | sha256sum -c - >/dev/null 2>&1; then
+    echo "fetching $file"
+    curl -fsSL --retry 3 -o "${dest}.tmp" "$url"
+    mv -f "${dest}.tmp" "$dest"
+  fi
+  printf '%s  %s\n' "$sha" "$dest" | sha256sum -c - >/dev/null 2>&1 \
+    || fail "SHA-256 mismatch for $dest (expected $sha)"
+}
 
-# 5. Verify
-modinfo wl.ko | grep -E '^(name|vermagic|depends):'
-echo "Built: $WORK/src/wl.ko"
+fetch_verified "$HEADERS_URL" "$HEADERS_DEB" "$HEADERS_SHA256"
+fetch_verified "$STA_URL" "$STA_DEB" "$STA_SHA256"
+
+echo "== extracting pinned inputs into $WORK =="
+rm -rf "$WORK/hdr-x" "$WORK/sta-x" "$WORK/kern" "$WORK/src" "$WORK/out"
+mkdir -p "$WORK/hdr-x" "$WORK/sta-x" "$WORK/out"
+dpkg-deb -x "$CACHE/$HEADERS_DEB" "$WORK/hdr-x"
+dpkg-deb -x "$CACHE/$STA_DEB" "$WORK/sta-x"
+
+HDR_SRC="$WORK/hdr-x/usr/src/linux-headers-${KVER}"
+STA_SRC="$WORK/sta-x/usr/src/broadcom-sta-${STA_UPSTREAM_VERSION}"
+COPYRIGHT_FILE="$WORK/sta-x/usr/share/doc/broadcom-sta-dkms/copyright"
+
+[ -d "$HDR_SRC" ] || fail "kernel headers directory missing: $HDR_SRC"
+[ -f "$HDR_SRC/Module.symvers" ] || fail "headers package has no Module.symvers: $HDR_SRC"
+[ -f "$HDR_SRC/.config" ] || fail "headers package has no .config: $HDR_SRC"
+grep -q '^CONFIG_CFG80211=m$' "$HDR_SRC/.config" || fail "headers config is not CFG80211=m"
+grep -q '^# CONFIG_MODULE_SIG_FORCE is not set$' "$HDR_SRC/.config" \
+  || fail "headers config does not show CONFIG_MODULE_SIG_FORCE unset"
+
+[ -d "$STA_SRC" ] || fail "broadcom-sta source directory missing: $STA_SRC"
+[ -f "$STA_SRC/dkms.conf" ] || fail "broadcom-sta dkms.conf missing"
+[ -f "$STA_SRC/lib/wlc_hybrid.o_amd64" ] || fail "prebuilt wlc_hybrid.o_amd64 missing"
+[ -f "$COPYRIGHT_FILE" ] || fail "Broadcom copyright/license file missing from source package"
+grep -q "PACKAGE_VERSION=\"${STA_UPSTREAM_VERSION}\"" "$STA_SRC/dkms.conf" \
+  || fail "broadcom-sta source version does not match ${STA_UPSTREAM_VERSION}"
+grep -q 'wl.o: override objtool-enabled' "$STA_SRC/Makefile" \
+  || fail "selected broadcom-sta source lacks Debian objtool/linking fix (wrong package version?)"
+grep -q 'radio_idx' "$STA_SRC/src/wl/sys/wl_cfg80211_hybrid.c" \
+  || fail "selected broadcom-sta source lacks Linux 6.17+ cfg80211 radio_idx fix"
+
+mv "$HDR_SRC" "$WORK/kern"
+mv "$STA_SRC" "$WORK/src"
+
+echo "== building wl.ko against ${KVER} (log: $WORK/build.log) =="
+if ! (cd "$WORK/src" && make KBUILD_DIR="$WORK/kern" -j"$(nproc)") >"$WORK/build.log" 2>&1; then
+  echo "build failed; last 80 log lines:" >&2
+  tail -n 80 "$WORK/build.log" >&2
+  exit 1
+fi
+
+WLKO="$WORK/src/wl.ko"
+[ -f "$WLKO" ] || fail "build did not produce $WLKO"
+
+MODINFO="$("$MODINFO_BIN" "$WLKO")"
+printf '%s\n' "$MODINFO" | grep -Eq "^vermagic:[[:space:]]+${KVER}([[:space:]]|$)" \
+  || fail "wl.ko vermagic does not match ${KVER}"
+printf '%s\n' "$MODINFO" | grep -q '^depends:.*cfg80211' \
+  || fail "wl.ko does not declare cfg80211 dependency"
+printf '%s\n' "$MODINFO" | grep -q '^alias:.*pci:v\*d\*sv\*sd\*bc02sc80i\*' \
+  || fail "wl.ko lacks expected Broadcom PCI modalias"
+printf '%s\n' "$MODINFO" | grep -q '^license:.*MIXED/Proprietary' \
+  || fail "wl.ko license tag unexpected"
+if "$NM_BIN" -u "$WLKO" | grep -qi 'request_firmware'; then
+  fail "wl.ko unexpectedly references external firmware loading"
+fi
+
+echo "== module verification =="
+printf '%s\n' "$MODINFO" | grep -E '^(name|vermagic|depends|alias|license|srcversion):'
+echo "wl.ko: $(sha256sum "$WLKO" | awk '{print $1}') ($(stat -c %s "$WLKO") bytes)"
+echo "build warnings: $(grep -ci 'warning:' "$WORK/build.log" || true), errors: $(grep -ci 'error:' "$WORK/build.log" || true)"
+
+echo "== packaging installable .deb =="
+bash "$SCRIPT_DIR/package-deb.sh" "$WLKO" "$WORK/out" "$COPYRIGHT_FILE"

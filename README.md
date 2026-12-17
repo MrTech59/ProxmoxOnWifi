@@ -58,7 +58,7 @@ No specific driver packaging method or installer patch is considered final until
 ```text
 .
 ├── build/          # Toolchain bootstrap/check, pinned versions, ISO build pipeline
-├── drivers/        # Broadcom wl build/packaging scripts and kernel patches
+├── drivers/        # Broadcom wl build/packaging scripts and driver manifest
 ├── installer/      # Wi-Fi installer stage, Proxmox frontend patches
 ├── host-net/       # Persistent host wireless configuration and boot recovery
 ├── guest-net/      # Routed/NAT networking for VMs and containers
