@@ -42,7 +42,7 @@ No history or branch was destroyed. Specifically, no `git reset --hard`, no bran
 7. Fixed checkout hygiene:
    - `.gitattributes` now uses `* text=auto eol=lf`. The Windows checkout had 20 CRLF working-tree files (LF blobs) because the old attributes only covered `*.sh` and `host-net/**`; this caused the guest-net test's `^auto vmbr100$` assertion to fail with CRLF templates. All working files were normalized to LF.
    - 45 tracked files were mode `100644`; executable helpers are now marked `100755` in the index (18 files: build/check scripts, component `bin/` scripts, test scripts, driver build/package scripts, hardware audit, inject helper, dhclient hook template).
-8. Staged the baseline changes on `restart/t1-baseline`. No ISO payloads, `.deb`, `.ko`, logs or build directories are tracked; `.gitignore` excludes them.
+8. Committed the baseline changes on `restart/t1-baseline` (parent `2c8c65d`; 63 tracked files, 18 executable). No ISO payloads, `.deb`, `.ko`, logs or build directories are tracked; `.gitignore` excludes them.
 
 ## 3. Reusable versus discarded historical artifacts
 
