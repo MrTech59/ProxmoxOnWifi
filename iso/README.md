@@ -1,8 +1,9 @@
 # iso — Wi-Fi payload injection and ISO repackaging helpers
 
-Working directory for low-level Proxmox VE ISO payload modifications. T8 owns
-the single hybrid BIOS+UEFI ISO repack; T4 implements the manifest-driven
-Wi-Fi payload stages consumed by T8.
+Working directory for low-level Proxmox VE ISO payload modifications. T4-T7
+provide the manifest-driven Wi-Fi payload stages and injection helpers; T8's
+single hybrid BIOS+UEFI build entry point is `build/build-wifi-iso.sh` and
+consumes these helpers (see `docs/iso-build.md`).
 
 ## Contents
 
@@ -23,6 +24,7 @@ Wi-Fi payload stages consumed by T8.
 | `tests/test-wifi-installer-inject.sh` | Component tests for `inject-wifi-installer.sh`: fixture injection, patch markers, idempotency, conflict/partial-patch fail-closed paths |
 | `tests/test-hostnet-hook.sh` | Component tests for T6 `inject-hostnet-live.sh`, T7 `inject-guestnet-live.sh` hook-launch path, and the target-hook → host-net → guest-net apply integration (selected Wi-Fi provisions both, idempotent; no-result Ethernet fallback untouched; missing host-net or guest-net hook fail-closed; `--guestnet-no-dhcp` static path) |
 | `tests/test-guestnet-live.sh` | Component tests for T7 `inject-guestnet-live.sh`: files/modes/content, idempotency, missing/stale-hook/conflict fail-closed paths |
+| `tests/test-build-wifi-iso.sh` | Fail-closed preflight tests for T8 `build/build-wifi-iso.sh` (CLI, manifest/driver pins, workspace/output safety, official ISO size/SHA-256 rejection; no full ISO/root required) |
 
 ## Exact commands (run in WSL Debian 13.5)
 
@@ -107,4 +109,4 @@ intentionally left unchanged because the installer does not use it.
 - Target hook fails on missing kernel tree/`cfg80211.ko`, missing or mismatched `wl.ko`, conflicting blacklist/autoload/regulatory content, missing payload files, missing required package registrations (unless `--allow-missing-packages`), failed depmod/modprobe metadata, or a selected Wi-Fi result without either the host-net or guest-net hook. The T4 hook itself never overwrites unexpected content and never edits `/etc/network/interfaces*` or `/etc/resolv.conf`; only the T6 host-net and T7 guest-net applies delegated to when a Wi-Fi result exists change network configuration (each validated, fail-closed and idempotent; both hooks are preflighted before any writes).
 - Verification prints `ok`/`FAIL` lines per environment and exits non-zero if any check fails.
 
-See `docs/wifi-payload-integration.md` for the T4 modification list, hook semantics, verification evidence and gaps, `docs/wifi-installer.md` for the T5 installer stage flow/injection/tests, `docs/wifi-host-networking.md` for T6 persistent host Wi-Fi networking (templates, service ordering, recovery/Ethernet fallback, exact commands and tests), `docs/wifi-guest-networking.md` for T7 routed/NAT guest networking (topology, nftables/iptables NAT, dedicated dnsmasq DHCP, Ethernet fallback, simulated-uplink evidence, verification and rollback), and `docs/wifi-driver.md` §7 for the T3 manifest rules. Hybrid BIOS+UEFI repacking and the single-ISO build entry point belong to T8; no prebuilt ISO or proprietary driver binary is tracked in this repository.
+See `docs/wifi-payload-integration.md` for the T4 modification list, hook semantics, verification evidence and gaps, `docs/wifi-installer.md` for the T5 installer stage flow/injection/tests, `docs/wifi-host-networking.md` for T6 persistent host Wi-Fi networking (templates, service ordering, recovery/Ethernet fallback, exact commands and tests), `docs/wifi-guest-networking.md` for T7 routed/NAT guest networking (topology, nftables/iptables NAT, dedicated dnsmasq DHCP, Ethernet fallback, simulated-uplink evidence, verification and rollback), `docs/wifi-driver.md` §7 for the T3 manifest rules, and `docs/iso-build.md` for the T8 single-ISO build/repack pipeline, manifest, boot preservation, reproducibility evidence and verification commands. No prebuilt ISO or proprietary driver binary is tracked in this repository.

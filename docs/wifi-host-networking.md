@@ -406,8 +406,8 @@ netns evidence and rollback are in `docs/wifi-guest-networking.md`.
 
 - **Real-tree check scope:** the T6 run used selected official files; the T7
   run injected the full fresh official `pve-installer.squashfs` tree and
-  verified it (66/0). No repacked ISO exists yet; T8 performs the full rebuild
-  and T9 boots it.
+  verified it (66/0). The repacked ISO is produced by `build/build-wifi-iso.sh`
+  (T8; see `docs/iso-build.md`); T9 boots it.
 - **No runtime boot/hardware verification in T6:** ifupdown2 + wpasupplicant
   actual association, DHCP, recovery service execution and network-manager
   behavior are mocked. Real install/boot is T9 (QEMU BIOS/UEFI) and T10

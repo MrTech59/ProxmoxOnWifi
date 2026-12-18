@@ -4,7 +4,7 @@
 **Scope:** Proxmox VE 9.3-1 (`proxmox-ve_9.3-1.iso`, SHA-256 `cc4fc97b…50bd36`), kernel `7.0.14-30-pve`
 **Consumes:** [`drivers/wifi-driver-manifest.json`](../drivers/wifi-driver-manifest.json) (T3, manifest SHA-256 `83bddec1371a6b24661064d15e205295c916ec7403e7def7188983ad08624fd2` at commit `57a7d65`) and [`docs/wifi-driver.md`](wifi-driver.md)
 **Verified environment:** WSL2 Debian 13.5 (trixie), jq 1.7, xorriso 1.5.6, squashfs-tools 4.6.1, kmod 34.2, OpenSSL 3.5.6, binutils 2.44
-**Status:** Payload build, live `pve-installer.squashfs` injection, target package pool injection, installed-system hook and both-environment verification are implemented and exercised on extracted/staged official payloads. The full hybrid BIOS+UEFI ISO repack is T8; QEMU/BIOS/UEFI install testing is T9; physical Macmini7,1 load/scan/WPA2 testing is T10. No hardware success is claimed here.
+**Status:** Payload build, live `pve-installer.squashfs` injection, target package pool injection, installed-system hook and both-environment verification are implemented and exercised on extracted/staged official payloads. The full hybrid BIOS+UEFI ISO repack entry point is implemented by T8 (`build/build-wifi-iso.sh`, `docs/iso-build.md`); QEMU/BIOS/UEFI install testing is T9; physical Macmini7,1 load/scan/WPA2 testing is T10. No hardware success is claimed here.
 
 ## 1. What T4 adds and what it deliberately does not change
 
@@ -15,7 +15,7 @@
 | Installer core (`Proxmox/Install.pm`) | One hook call after package configure in `extract_data()` | Makes all frontends (GUI, TUI, auto) run the installed-system payload hook while `/target` is mounted |
 | Target package pool (`/proxmox/packages`) | Seven pinned `.deb` files + seven `Packages` stanzas | `extract_data()` installs the pool with `dpkg --force-depends --no-triggers`; the mirror under `dists/trixie` is intentionally untouched (not configured in target apt sources) |
 | Installed target | `wl.ko`, `/etc/modprobe.d/pve-broadcom-sta-wl.conf`, `/etc/modules-load.d/pve-broadcom-sta-wl.conf`, `wireless-regdb` files via alternatives, tools/libs, wpasupplicant ifupdown hooks | `pve-broadcom-sta-wl` postinst runs `depmod`; `wireless-regdb` postinst registers `update-alternatives`; the T4 hook verifies/repairs missing owned files and itself never touches network configuration. The T6 extension of this hook delegates selected Wi-Fi persistence to `host-net` when `/run/proxmox-wifi/result.env` exists (`docs/wifi-host-networking.md`). |
-| Boot chain / signed shim / GRUB / kernel / `/boot/initrd.img` | **Unchanged** | Out of scope for T4; T8 repacks with T2's xorriso/squashfs parameters |
+| Boot chain / signed shim / GRUB / kernel / `/boot/initrd.img` | **Unchanged** | Out of scope for T4; T8's `build/build-wifi-iso.sh` repacks with T2's xorriso/squashfs parameters |
 
 Licensing (`docs/wifi-driver.md` §8): `pve-broadcom-sta-wl` contains proprietary Broadcom `wl` code and embedded firmware. It is built locally, kept in ignored scratch and **must not be committed or published** without legal review; the hook, scripts, manifest, docs and redistributable Debian packages contain no Broadcom binary.
 
@@ -97,7 +97,7 @@ usr/share/perl5/Proxmox/Install.pm                       (minimal hook patch)
 
 - Existing stanzas are kept byte-for-byte; an existing stanza for one of the seven packages is preserved if identical, or replaced only if version and SHA256 match; a conflicting version/SHA256 aborts.
 - New stanzas include `Filename: ./<file>`, `Size`, `MD5sum`, `SHA1`, `SHA256`; `Packages` grows from 554 to 561 entries.
-- `dists/trixie` is intentionally not modified: the installed target's apt sources do not reference it and `extract_data()` ignores it; T8 can mirror it if desired.
+- `dists/trixie` is intentionally not modified: the installed target's apt sources do not reference it and `extract_data()` ignores it; T8 leaves it unchanged.
 
 At install time, `extract_data()` installs every `/proxmox/packages/*.deb` (no apt resolution; the T3 dependency closure is satisfied by base + existing pool + the seven packages). Then the `Install.pm` hook runs `pwe-wifi-payload-apply.sh --target-root /target`, which:
 
@@ -169,7 +169,7 @@ sudo umount "$WORK/live-merged"
 bash tests/run-component-tests.sh
 ```
 
-Repacking `pve-installer.squashfs` (zstd level 19, 1 MiB block, `-xattrs`), repacking the hybrid BIOS+UEFI ISO with T2's xorriso options and regenerating checksums belong to T8. T4 leaves the official ISO and signed boot chain untouched.
+Repacking `pve-installer.squashfs` (zstd level 19, 1 MiB block, `-xattrs`), repacking the hybrid BIOS+UEFI ISO with T2's xorriso options and regenerating checksums are implemented by T8 in `build/build-wifi-iso.sh` (see `docs/iso-build.md`). T4 leaves the official ISO and signed boot chain untouched.
 
 ### Useful recovery/debug commands
 
@@ -206,7 +206,7 @@ All runs below used the verified official ISO/squashfs payloads, pinned packages
 
 ### Verified gaps / limitations
 
-- **Full installer execution not yet exercised end-to-end:** the `Install.pm` hook patch applies cleanly to the official 9.3-1 `Install.pm` and the hook itself passed against a realistic target root built from the actual `pve-base`, kernel package and seven packages installed with dpkg; the complete `extract_data()` run occurs in T8/T9.
+- **Full installer execution not yet exercised end-to-end:** the `Install.pm` hook patch applies cleanly to the official 9.3-1 `Install.pm` and the hook itself passed against a realistic target root built from the actual `pve-base`, kernel package and seven packages installed with dpkg; the complete `extract_data()` run occurs in T9.
 - **Hardware/runtime unverified:** `modprobe wl`, BCM4360 firmware bring-up, scan and WPA2 association still require T10 (or PCI passthrough in T9). Static ELF/modinfo/depmod evidence is not a hardware success claim.
 - **Secure Boot:** unsigned `wl.ko` loads only when UEFI Secure Boot lockdown is off (`CONFIG_MODULE_SIG_FORCE` unset, `LOCK_DOWN_IN_SECURE_BOOT=y`). T10 must check the Mac mini Secure Boot state; disable Secure Boot or sign/MOK-enroll the module otherwise.
 - **Kernel updates:** `wl.ko` is pinned to `7.0.14-30-pve`. A kernel update orphans it until `pve-broadcom-sta-wl` is rebuilt against the new headers; hold kernel upgrades on Wi-Fi-only nodes or rebuild.

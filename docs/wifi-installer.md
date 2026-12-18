@@ -161,7 +161,7 @@ shellcheck -S warning -x iso/inject-wifi-installer.sh iso/inject-wifi-live.sh \
     installer/wifi/bin/pwe-wifi-stage.sh installer/wifi/lib/*.sh
 ```
 
-T8 must run the combined `iso/inject-wifi-live.sh` on the extracted `pve-installer.squashfs` tree before repacking (`mksquashfs` zstd-19/1 MiB/xattrs); T5 does not repack the ISO or modify the initrd.
+T8's build entry point (`build/build-wifi-iso.sh`, `docs/iso-build.md`) runs the combined `iso/inject-wifi-live.sh` on the extracted `pve-installer.squashfs` tree before repacking (`mksquashfs` zstd-19/1 MiB/xattrs); T5 itself does not repack the ISO or modify the initrd.
 
 Manual debug inside a running live installer (`proxdebug` shell or tty3):
 
