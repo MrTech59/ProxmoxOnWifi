@@ -60,6 +60,13 @@ fail() {
   exit 1
 }
 
+require_official_url() { # <url> <label>
+  case "$1" in
+    https://deb.debian.org/*|https://security.debian.org/*|https://download.proxmox.com/*) ;;
+    *) fail "refusing non-official source URL for $2: $1 (official hosts: deb.debian.org, security.debian.org, download.proxmox.com)" ;;
+  esac
+}
+
 for tool in curl sha256sum dpkg-deb make gcc nproc "$MODINFO_BIN" "$NM_BIN"; do
   command -v "$tool" >/dev/null 2>&1 || [ -x "$tool" ] || fail "required tool not found: $tool"
 done
@@ -68,9 +75,10 @@ mkdir -p "$CACHE"
 
 fetch_verified() {
   local url="$1" file="$2" sha="$3" dest="$CACHE/$2"
+  require_official_url "$url" "$file"
   if [ ! -f "$dest" ] || ! printf '%s  %s\n' "$sha" "$dest" | sha256sum -c - >/dev/null 2>&1; then
     echo "fetching $file"
-    curl -fsSL --retry 3 -o "${dest}.tmp" "$url"
+    curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 -o "${dest}.tmp" "$url"
     mv -f "${dest}.tmp" "$dest"
   fi
   printf '%s  %s\n' "$sha" "$dest" | sha256sum -c - >/dev/null 2>&1 \

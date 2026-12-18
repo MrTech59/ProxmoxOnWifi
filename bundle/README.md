@@ -7,6 +7,33 @@ internet access on the target are needed: the bundle carries `wl.ko`, all
 packages, userspace tools, regulatory data, and the host/guest networking
 scripts.
 
+## Build the zip locally (official sources only)
+
+No compiled driver, `.deb` or zip is stored in Git. Rebuild the bundle on a
+Debian 13 host (or WSL2 Debian 13) with `curl ca-certificates build-essential
+bc dpkg-dev kmod binutils jq perl zip unzip`:
+
+```bash
+bash bundle/build-locally.sh
+# scratch/caches: /var/tmp/pwe-local-bundle
+# driver build:   /var/tmp/pwe-wlbuild (fixed so pinned reproducible hashes match)
+# output:         dist/pwe-wifi-bundle-pve9.3-1-7.0.14-30-pve.zip (+ .sha256)
+```
+
+The script validates every pinned URL and downloads **only** from official
+hosts: `https://deb.debian.org`, `https://security.debian.org` and
+`https://download.proxmox.com` (HTTPS verified, pinned SHA-256/size, reject
+redirects to other hosts). It fetches Debian's non-free `broadcom-sta-dkms`
+source package and Proxmox headers, compiles `wl.ko` locally, then runs the
+existing payload and bundle builders. Generated artifacts live only under
+`dist/` and `/var/tmp` (both git-ignored).
+
+Legal notice: Broadcom `wl` and its embedded firmware are proprietary under
+Broadcom's Software License Agreement. This script only automates an official
+Debian non-free package fetch/build on a machine with a Broadcom device; it
+grants no redistribution rights. Do not commit, release or share the built
+`.deb`, `wl.ko`, zip or any ISO containing them without legal review.
+
 ## What's in the zip
 
 ```text

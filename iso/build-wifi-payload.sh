@@ -125,10 +125,10 @@ fetch_pinned() { # <url> <filename> <sha256> <size> <dest-dir> <label>
         fi
         pwe_log "cached $label mismatch, re-downloading: $dest"
     fi
-    [[ "$url" == https://* ]] || pwe_die "refusing non-https URL for $label: $url"
+    pwe_require_official_source "$url" "$label"
     tmp="$dest.tmp.$$"
     pwe_log "fetching $label: $url"
-    curl -fsSL --retry 3 -o "$tmp" "$url" || { rm -f "$tmp"; pwe_die "download failed for $label: $url"; }
+    curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 -o "$tmp" "$url" || { rm -f "$tmp"; pwe_die "download failed for $label: $url"; }
     verify_file_pinned "$tmp" "$sha" "$size" "$label download" || { rm -f "$tmp"; exit 1; }
     mv -f "$tmp" "$dest"
     pwe_log "cached $label verified: $dest"

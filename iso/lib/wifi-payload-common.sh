@@ -33,6 +33,15 @@ pwe_need() {
     command -v "$1" >/dev/null 2>&1 || [ -x "$1" ] || pwe_die "required tool not found: $1"
 }
 
+# Only fetch pinned artifacts directly from official Debian/Proxmox hosts.
+pwe_require_official_source() { # <url> <label>
+    local url=$1 label=${2:-download}
+    case "$url" in
+        https://deb.debian.org/*|https://security.debian.org/*|https://download.proxmox.com/*) ;;
+        *) pwe_die "refusing non-official source URL for $label: $url (official hosts: deb.debian.org, security.debian.org, download.proxmox.com)" ;;
+    esac
+}
+
 manifest_init() {
     MANIFEST=${MANIFEST:-$PWE_DEFAULT_MANIFEST}
     [ -f "$MANIFEST" ] || pwe_die "driver manifest not found: $MANIFEST"

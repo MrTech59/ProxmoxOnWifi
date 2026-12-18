@@ -105,6 +105,8 @@ The end-to-end single-ISO build entry point is `build/build-wifi-iso.sh` (T8). F
 
 Driver licensing: Broadcom `wl` is proprietary. Do not commit compiled `wl.ko`/`.deb` binaries or publish an ISO containing them without legal review; see `docs/risk-register.md`.
 
+To rebuild the full offline host bundle locally from official Debian/Proxmox sources (no binaries in Git): `bash bundle/build-locally.sh` — see `bundle/README.md`. It validates pinned URLs against official hosts (`deb.debian.org`, `security.debian.org`, `download.proxmox.com`), fetches and builds the non-free Broadcom package locally, and writes the git-ignored zip to `dist/`.
+
 ## Contributing and issue reports
 
 Early contributions should focus on reproducible hardware information, compatibility findings, and clearly documented test results. Please include the exact Proxmox VE release, installer image checksum, kernel version, Mac model identifier, and relevant hardware IDs when reporting a problem. Remove personal information and network credentials from logs.

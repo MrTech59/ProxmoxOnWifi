@@ -38,6 +38,13 @@ WORK=/var/tmp/pwe-bundle-work
 log() { printf 'build-wifi-bundle: %s\n' "$*" >&2; }
 die() { printf 'build-wifi-bundle: error: %s\n' "$*" >&2; exit 1; }
 
+require_official_url() { # <url> <label>
+    case "$1" in
+        https://deb.debian.org/*|https://security.debian.org/*|https://download.proxmox.com/*) ;;
+        *) die "refusing non-official source URL for $2: $1 (official hosts: deb.debian.org, security.debian.org, download.proxmox.com)" ;;
+    esac
+}
+
 usage() {
     sed -n '2,/^$/p' "$0"
 }
@@ -178,7 +185,7 @@ EXTRA_TSV="$BUNDLE_DIR/extra-packages.tsv"
 extra_count=0
 while IFS=$'\t' read -r name ver filename url sha size; do
     case "$name" in ''|'#'*) continue ;; esac
-    [[ "$url" == https://* ]] || die "non-https URL for extra package $name: $url"
+    require_official_url "$url" "extra package $name"
     dest="$EXTRA_CACHE/$filename"
     need_fetch=1
     if [[ -f "$dest" ]]; then
@@ -189,7 +196,7 @@ while IFS=$'\t' read -r name ver filename url sha size; do
     if [[ "$need_fetch" == 1 ]]; then
         log "fetching $name $ver"
         tmp="$dest.tmp.$$"
-        curl -fsSL --retry 3 -o "$tmp" "$url" || { rm -f "$tmp"; die "download failed for $name: $url"; }
+        curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 -o "$tmp" "$url" || { rm -f "$tmp"; die "download failed for $name: $url"; }
         [[ "$(sha256sum "$tmp" | awk '{print $1}')" == "$sha" && "$(stat -c %s "$tmp")" == "$size" ]] \
             || { rm -f "$tmp"; die "downloaded $filename failed pin verification"; }
         mv -f "$tmp" "$dest"
