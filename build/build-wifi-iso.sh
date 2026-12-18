@@ -6,8 +6,9 @@
 #      official Proxmox VE ISO (size, SHA-256, volume ID/UUID and PVD dates)
 #   2. extract the official ISO tree and unsquash pve-installer.squashfs
 #   3. rebuild the pinned T4 Wi-Fi payload and inject T4-T7 live installer
-#      changes (wl.ko, tools/libs/regdb, Install.pm hook, Wi-Fi stage,
-#      host-net persistence, guest-net NAT/DHCP)
+#      changes (wl.ko, tools/libs/regdb, Install.pm hook, live-boot pre-GUI
+#      wired-only DHCP fix in unconfigured.sh, Wi-Fi stage, host-net
+#      persistence, guest-net NAT/DHCP)
 #   4. inject the seven pinned target packages into /proxmox/packages and
 #      update its Packages index (554 -> 561 stanzas)
 #   5. verify payload, installer tree, initrd policy and ISO pool
@@ -559,7 +560,7 @@ extract_installer_tree() {
 }
 
 inject_live_tree() {
-    log "injecting T4-T7 Wi-Fi payload into live installer tree"
+    log "injecting T4-T7 Wi-Fi payload and live DHCP fix into live installer tree"
     if ! bash "$REPO_ROOT/iso/inject-wifi-live.sh" "$INSTALLER_TREE" "$PAYLOAD_DIR" \
         --manifest "$MANIFEST_FILE" >"$LOG_DIR/04-inject-live.log" 2>&1; then
         tail -n 40 "$LOG_DIR/04-inject-live.log" >&2 || true
@@ -587,7 +588,8 @@ inject_live_tree() {
     done
     for rel in \
         "usr/bin/proxinstall" \
-        "usr/share/perl5/Proxmox/Install.pm"; do
+        "usr/share/perl5/Proxmox/Install.pm" \
+        "usr/sbin/unconfigured.sh"; do
         grep -F -x -q -- "$rel" "$STATE_DIR/live-modified.txt" \
             || die "live injection did not modify expected file: /$rel"
     done
@@ -1185,7 +1187,8 @@ build_manifest() {
               installer_wifi_stage: true,
               installed_target_hook: true,
               host_wifi_persistence: true,
-              guest_routed_nat: true
+              guest_routed_nat: true,
+              live_dhcp_wired_only: true
             }
           },
           squashfs: {

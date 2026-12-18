@@ -11,6 +11,9 @@
 #   - the target-apply hook (/usr/share/proxmox-wifi/bin) + generated env
 #   - the minimal Install.pm hook that calls pwe-wifi-payload-apply.sh after
 #     package configuration in Proxmox::Install::extract_data()
+#   - the live-boot pre-GUI DHCP fix in usr/sbin/unconfigured.sh (wired links
+#     only, bounded 30s, non-fatal; Wi-Fi-only hosts reach the installer GUI)
+#     via inject-live-dhcp.sh
 #   - the T5 Wi-Fi installer stage (WiFi.pm, wifi.htm, pwe-wifi-stage.sh and
 #     the conditional proxinstall 'wifi' step) via inject-wifi-installer.sh
 #   - the T6 host Wi-Fi persistence payload (host-net apply/recover/firstboot/
@@ -141,6 +144,10 @@ else
     grep -qF "$HOOK_MARKER" "$INSTALL_PM" || pwe_die "Install.pm hook patch did not install the expected invocation"
 fi
 
+# --- 3b. Live-boot pre-GUI DHCP fix (T9 F5) ---------------------------------
+bash "$SCRIPT_DIR/inject-live-dhcp.sh" "$ROOT" \
+    || pwe_die "failed to apply the live-boot DHCP fix to usr/sbin/unconfigured.sh"
+
 # --- 4. Wi-Fi configuration stage (T5) --------------------------------------
 bash "$SCRIPT_DIR/inject-wifi-installer.sh" "$ROOT" \
     || pwe_die "failed to inject the Wi-Fi installer stage"
@@ -157,10 +164,11 @@ bash "$SCRIPT_DIR/inject-guestnet-live.sh" "$ROOT" \
 bash "$SCRIPT_DIR/verify-wifi-payload.sh" --manifest "$MANIFEST" --payload "$PAYLOAD" --installer-root "$ROOT" \
     || pwe_die "verification of injected installer tree failed"
 
-echo "Injected T4 Wi-Fi payload, T5 installer stage, T6 host persistence and T7 guest NAT into $ROOT"
+echo "Injected T4 Wi-Fi payload, live DHCP fix, T5 installer stage, T6 host persistence and T7 guest NAT into $ROOT"
 echo "  kernel: $KVER"
 echo "  live files: $(wc -l <"$PAYLOAD/payload-files.tsv") payload entries"
 echo "  Install.pm hook: installed"
+echo "  live boot DHCP: wired links only, bounded 30s, non-fatal (unconfigured.sh)"
 echo "  Wi-Fi installer stage: installed (conditional wifi step before ipconf)"
 echo "  host Wi-Fi persistence: installed (invoked by the target hook when a Wi-Fi result exists)"
 echo "  guest routed/NAT networking: installed (vmbr100, forwarding, nft/iptables NAT, dnsmasq DHCP)"

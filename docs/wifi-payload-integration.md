@@ -10,7 +10,7 @@
 
 | Layer | Added/modified | Notes |
 |---|---|---|
-| Live installer overlay (`pve-installer.squashfs`) | `wl.ko` + blacklist + depmod metadata, six Wi-Fi tools, five shared libraries, regulatory DB + symlinks, target-apply hook + generated env | Copied from pinned packages; no official file replaced except the minimal `Install.pm` hook |
+| Live installer overlay (`pve-installer.squashfs`) | `wl.ko` + blacklist + depmod metadata, six Wi-Fi tools, five shared libraries, regulatory DB + symlinks, target-apply hook + generated env; T8 adds the minimal live-boot DHCP fix to `unconfigured.sh` | Copied from pinned packages; official files replaced/modified only by the minimal `Install.pm` hook, the T5 `proxinstall` patch and the T8 `unconfigured.sh` pre-GUI DHCP patch |
 | Live initramfs (`/boot/initrd.img`) | **Unchanged** | Manifest `deployment.initramfs.required=false`; `wl` loads after `switch_root` from the overlay. Verification rejects a partial initramfs wireless injection |
 | Installer core (`Proxmox/Install.pm`) | One hook call after package configure in `extract_data()` | Makes all frontends (GUI, TUI, auto) run the installed-system payload hook while `/target` is mounted |
 | Target package pool (`/proxmox/packages`) | Seven pinned `.deb` files + seven `Packages` stanzas | `extract_data()` installs the pool with `dpkg --force-depends --no-triggers`; the mirror under `dists/trixie` is intentionally untouched (not configured in target apt sources) |
@@ -25,12 +25,15 @@ Licensing (`docs/wifi-driver.md` §8): `pve-broadcom-sta-wl` contains proprietar
 |---|---|
 | `iso/lib/wifi-payload-common.sh` | Manifest loading/mandatory-field validation, pinned file checks, root-aware symlink resolution, canonical blacklist/modules-load content, regulatory pin parsing |
 | `iso/build-wifi-payload.sh` | Builds a reproducible payload tree from the T3 manifest: verifies kernel headers config, reuses/builds pinned `wl.ko` + local `.deb` via `drivers/broadcom-wl/build-wl.sh`, downloads and verifies the seven packages, stages live files + hook + generated env + `Packages.stanzas` + `SHA256SUMS` |
-| `iso/inject-wifi-live.sh` | Idempotently injects the payload into an extracted `pve-installer.squashfs` tree via `inject-wl-installer.sh`, copies live files/symlinks, applies the `Install.pm` hook patch, then runs fail-closed verification |
+| `iso/inject-wifi-live.sh` | Idempotently injects the payload into an extracted `pve-installer.squashfs` tree via `inject-wl-installer.sh`, copies live files/symlinks, applies the `Install.pm` hook patch, applies the T8 live-boot DHCP fix (`inject-live-dhcp.sh`), then injects T5-T7 and runs fail-closed verification |
+| `iso/inject-live-dhcp.sh` | T8 (T9 F5) idempotent, fail-closed patch of `usr/sbin/unconfigured.sh`: pins stock SHA-256 `51ad3394…5019`, restricts the pre-GUI `dhclient -v` probe to wired Ethernet links (requested VLAN links preserved), bounds it with `timeout 30`, makes failure non-fatal so Wi-Fi-only hosts reach the installer GUI |
+| `iso/patches/unconfigured-live-dhcp.patch` | Minimal unified diff for `usr/sbin/unconfigured.sh` implementing the wired-only/bounded/non-fatal DHCP probe |
 | `iso/inject-wifi-target-pool.sh` | Idempotently copies the seven `.deb`s into `<iso-tree>/proxmox/packages` and updates `Packages` atomically (preserves existing stanzas; fails closed on conflicting version/SHA) |
 | `iso/payload/pwe-wifi-payload-apply.sh` | Installed-system hook staged into the live overlay; verifies/installs target module, blacklist, autoload rule, regulatory DB links, tools/libs and depmod metadata; fails closed on conflict/missing cfg80211/missing packages. T6 adds a final step: when `<wifi-state-dir>/result.env` exists it invokes the injected `host-net/bin/pwe-host-net-apply.sh`; without a result (Ethernet fallback) network configuration is untouched |
 | `iso/patches/install-pm-wifi-payload-hook.patch` | Minimal unified diff against `usr/share/perl5/Proxmox/Install.pm` calling the hook after `dpkg --force-confold --configure -a` |
 | `iso/verify-wifi-payload.sh` | Independent pass/fail verifier with `--payload`, `--installer-root`, `--live-root`, `--target-root`, `--initrd-root`, `--iso-tree`; exits non-zero on any FAIL |
 | `iso/tests/test-wifi-payload.sh` | Self-contained component test (stub tools, synthetic target root): hook install/idempotency/repair/conflict/kernel-missing/driver-missing/package registration and entry-point failure behavior; wired into `tests/run-component-tests.sh` |
+| `iso/tests/test-unconfigured-dhcp.sh` | T8 tests for the live-boot DHCP fix: patch application to stock context, fail-closed/idempotent injection, and functional tests of the patched block with fake sysfs/mock tools (42 checks; wired into `tests/run-component-tests.sh`) |
 
 ## 3. Payload inputs read from the T3 manifest
 
@@ -73,6 +76,7 @@ etc/libnl-3/pktloc
 usr/share/proxmox-wifi/bin/pwe-wifi-payload-apply.sh   (0755)
 usr/share/proxmox-wifi/share/pwe-wifi-payload.env       (0644, generated)
 usr/share/perl5/Proxmox/Install.pm                       (minimal hook patch)
+usr/sbin/unconfigured.sh                                 (T8 live-boot pre-GUI DHCP fix)
 ```
 
 - `iso/inject-wl-installer.sh` validates `wl.ko` vermagic/depends/modalias, writes module + blacklist, runs `depmod -b`, and requires `updates/dkms/wl.ko: kernel/net/wireless/cfg80211.ko` and `alias pci:v*d*sv*sd*bc02sc80i* wl` in `modules.alias`.
@@ -88,6 +92,7 @@ usr/share/perl5/Proxmox/Install.pm                       (minimal hook patch)
 ```
 
   This runs while `/target` is still mounted (before diversion removal, initramfs regeneration and unmount). Failure aborts the install rather than silently producing a target without Wi-Fi support. Re-running injection detects the marker and does not patch twice.
+- T8 live-boot DHCP fix (`iso/inject-live-dhcp.sh`, T9 F5): the stock live PID 1 runs `dhclient -v` on every interface before the installer GUI. ISC dhclient exits 1 on non-Ethernet devices (e.g. the mac80211_hwsim monitor interface, device type 803) and retries indefinitely on unassociated wireless interfaces, aborting/stalling Wi-Fi-only boots before the GUI. The patch adds `setup_live_wired_links()` (ARPHRD_ETHER interfaces without `/sys/class/net/<dev>/wireless` or `phy80211`; explicit `live_vlan_links` from `proxmox-vlan=` are still used unchanged), invokes `timeout 30 dhclient -v $live_wired_links || echo "DHCP failed or timed out ($?), continuing."`, and skips DHCP cleanly when no wired interface exists. Injection pins stock SHA-256 `51ad3394923ef5567ccc0a021f3b3c363e123339ca648a8a131154a6723d5019`, patches via a temp file with mode/owner preserved, verifies markers/`bash -n`, expects the marker `# PWE-WIFI-LIVE-DHCP-V1` exactly once, and rejects non-stock/partial/duplicate content without modifying the tree. Nothing else in `unconfigured.sh` is changed.
 - `pwe-wifi-payload.env` is generated deterministically from the manifest: KVER/KREL, wl.ko SHA-256/size, blacklist/modules-load arrays, regulatory link mappings, required target files and their hashes/sizes, target package names/versions/files, hook path and manifest SHA-256. The hook never needs jq/python inside the live environment.
 - Initramfs: no files are added. `verify-wifi-payload.sh --initrd-root` confirms the manifest policy and that the official initrd has no `wl.ko`/`cfg80211.ko`; a partial injection (wl without cfg80211/regulatory.db) is rejected.
 
@@ -142,7 +147,8 @@ unsquashfs -no-progress -d "$WORK/base-sqfs" "$WORK/pve-base.squashfs"
 mkdir -p "$WORK/initrd-root"
 (cd "$WORK/initrd-root" && zstd -dc "$WORK/initrd.img" | cpio -idm --no-absolute-filenames)
 sudo bash iso/inject-wifi-live.sh "$WORK/installer-sqfs" /var/tmp/pwe-wifi-payload/payload
-#   T4 payload + Install.pm hook + T5 stage + T6 host-net injection, then verify.
+#   T4 payload + Install.pm hook + T8 live-boot DHCP fix (unconfigured.sh)
+#   + T5 stage + T6 host-net + T7 guest-net injection, then verify.
 #   The payload must be rebuilt from current sources so its hook contains the T6 call.
 
 # 4. Add the seven target packages to the ISO package pool and Packages index
@@ -201,7 +207,8 @@ All runs below used the verified official ISO/squashfs payloads, pinned packages
 | Negative build tests | Missing driver artifacts (`--no-driver-build`) exit 1 with expected SHA/negative message; kernel release mismatch exit 1 ("incompatible kernel headers"); tampered regulatory SHA exit 1 ("SHA-256 mismatch"); injection on a tree without kernel modules exit 1 |
 | Initramfs policy | Extracted official `initrd.img`: 2 passed / 0 failed (no wl.ko/cfg80211/regulatory.db; `initramfs.required=false`) |
 | Target pool injection | 7 debs copied, `Packages` 554 -> 561; second run 7 present/0 copied and `Packages` SHA-256 identical; `--iso-tree` verification 44 passed / 0 failed; no conflicting Debian firmware packages |
-| Component tests | `bash tests/run-component-tests.sh`: `iso/tests/test-wifi-payload.sh` 32 passed / 0 failed plus existing suites (installer/wifi 21, host-net 68, guest-net 82) — T4-era counts; T6/T7 update host-net/guest-net, add `iso/tests/test-hostnet-hook.sh` and `iso/tests/test-guestnet-live.sh`, see `docs/wifi-host-networking.md` §9 and `docs/wifi-guest-networking.md` §8 for current counts |
+| Component tests | `bash tests/run-component-tests.sh`: T4-era baseline was `iso/tests/test-wifi-payload.sh` 32/0 (installer/wifi 21, host-net 68, guest-net 82); after T5-T8 rework: T4 payload 33/0, T8 live DHCP fix 42/0, build preflight 21/0, T5 inject 28/0, T7 inject 35/0, T6/T7 hook 81/0, installer backend 82/0, host-net 241/0, guest-net 227/0, guest-net sim 28/0, GUI 11 scenarios/123 checks 0 failed — see `docs/iso-build.md` and `docs/wifi-host-networking.md` §9 for current counts |
+| T8 live-boot DHCP fix (rework) | `iso/tests/test-unconfigured-dhcp.sh` 42 passed / 0 failed; real stock `unconfigured.sh` patched in the official installer tree via `iso/inject-live-dhcp.sh` and verified by `iso/verify-wifi-payload.sh --installer-root` (86/0 with payload in the full build); T9 must re-run the live GUI boot with hwsim/Ethernet-less setup |
 | Static checks | `bash -n` all scripts; `shellcheck -S warning -x` on all new ISO scripts exits 0 |
 
 ### Verified gaps / limitations

@@ -367,10 +367,12 @@ ip -o link show master vmbr100
 - **IPv4 only; no inbound NAT/port-forward automation; no IPv6.**
 - **T9 rework status (F1):** T7 fixed its guest-net copy of the live
   `/dev/fd`/process-substitution defect (`guest-net/bin/pwe-guest-net-apply.sh`;
-  T5 and T6 fixed their own copies). T8 must rebuild the payload/ISO from
-  current sources and T9 must re-run QEMU install/boot. T9's F5 (stock live
-  `/sbin/unconfigured.sh` running `dhclient -v` on wireless interfaces before
-  the GUI) remains T4/T8 live-hook scope and is not changed by T7.
+  T5 and T6 fixed their own copies). T8 rebuilt the payload/ISO from the
+  reworked T5-T7 sources and T9 must re-run QEMU install/boot. T9's F5 (stock
+  live `/sbin/unconfigured.sh` running `dhclient -v` on wireless interfaces
+  before the GUI) was T4/T8 live-hook scope and is not changed by T7; T8's
+  rework patches it in the live overlay (`iso/inject-live-dhcp.sh`:
+  wired Ethernet links only, `timeout 30`, non-fatal) and T9 re-tests it.
 - **Linux Mint host still unreachable** from this WSL session; all commands
   were executed in WSL2 Debian 13.5 as required by the project mandate.
 

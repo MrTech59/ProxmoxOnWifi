@@ -145,7 +145,8 @@ chmod 755 "$BIN/modinfo" "$BIN/depmod" "$BIN/modprobe" "$BIN/dpkg-query"
 
 # ---------- tests: syntax and fail-closed entry points ----------------------
 for f in "$ISO_DIR"/build-wifi-payload.sh "$ISO_DIR"/inject-wifi-live.sh \
-    "$ISO_DIR"/inject-wifi-target-pool.sh "$ISO_DIR"/verify-wifi-payload.sh \
+    "$ISO_DIR"/inject-live-dhcp.sh "$ISO_DIR"/inject-wifi-target-pool.sh \
+    "$ISO_DIR"/verify-wifi-payload.sh \
     "$ISO_DIR"/payload/pwe-wifi-payload-apply.sh "$ISO_DIR"/lib/wifi-payload-common.sh; do
     bash -n "$f" 2>/dev/null && ok "bash -n $(basename "$f")" || bad "bash -n $(basename "$f")"
 done

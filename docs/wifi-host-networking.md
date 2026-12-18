@@ -449,8 +449,11 @@ netns evidence and rollback are in `docs/wifi-guest-networking.md`.
   F4. T9 must rebuild the ISO (T8) and re-run QEMU boot/install/first-boot to
   confirm udev renames `wlan0` to the configured name and the boot verify race
   is gone. T9's F5 (stock live `/sbin/unconfigured.sh` running `dhclient -v`
-  on wireless interfaces before the GUI) is T4/T8 live-hook scope and is not
-  changed by T6.
+  on wireless interfaces before the GUI) was T4/T8 live-hook scope and is not
+  changed by T6. T8's rework fixes it in the live overlay via
+  `iso/inject-live-dhcp.sh`/`iso/patches/unconfigured-live-dhcp.patch`
+  (wired Ethernet links only, `timeout 30`, non-fatal); the rebuilt ISO and
+  T9 QEMU re-run confirm it, not T6.
 - **No runtime boot/hardware verification in T6:** ifupdown2 + wpasupplicant
   actual association, DHCP, recovery service execution and network-manager
   behavior are mocked (including the association wait via mocked `wpa_cli`

@@ -1,0 +1,54 @@
+--- a/usr/sbin/unconfigured.sh
++++ b/usr/sbin/unconfigured.sh
+@@ -60,6 +60,22 @@
+     done
+ }
+ 
++# PWE-WIFI-LIVE-DHCP-V1: return Ethernet links only; wireless interfaces are
++# configured later in the installer and must not be probed for DHCP here.
++setup_live_wired_links() {
++    local path dev
++
++    for path in /sys/class/net/*; do
++        dev=${path##*/}
++        [ "$dev" != "lo" ] || continue
++        [ "$(cat "$path/type" 2>/dev/null)" = "1" ] || continue
++        if [ -e "$path/wireless" ] || [ -e "$path/phy80211" ]; then
++            continue
++        fi
++        echo "$dev"
++    done
++}
++
+ eject_and_reboot() {
+     iso_dev=$(awk '/ iso9660 / {print $1}' /proc/mounts)
+ 
+@@ -362,13 +378,24 @@
+ fi
+ 
+ # try to get ip config with dhcp
++# Probe wired Ethernet links only (or the requested VLAN links), bound the
++# wait, and keep DHCP failure non-fatal so Wi-Fi-only hosts reach the GUI.
+ if [ -n "$live_vlan_id" ] && [ -z "$live_vlan_links" ]; then
+     echo "Could not set up VLAN $live_vlan_id on any network interface, skipping DHCP."
+ else
+-    echo -n "Attempting to get DHCP leases... "
+-    # shellcheck disable=SC2086 # word splitting of the link list is wanted
+-    dhclient -v $live_vlan_links
+-    echo "done"
++    if [ -n "$live_vlan_id" ]; then
++        live_wired_links=$live_vlan_links
++    else
++        live_wired_links=$(setup_live_wired_links)
++    fi
++    if [ -z "$live_wired_links" ]; then
++        echo "No wired network interface found, skipping DHCP."
++    else
++        echo -n "Attempting to get DHCP leases... "
++        # shellcheck disable=SC2086 # word splitting of the link list is wanted
++        timeout 30 dhclient -v $live_wired_links || echo "DHCP failed or timed out ($?), continuing."
++        echo "done"
++    fi
+ fi
+ 
+ # start rdnssd in the background first

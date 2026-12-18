@@ -14,6 +14,10 @@ export PWE_HOOK_REL="usr/share/proxmox-wifi/bin/pwe-wifi-payload-apply.sh"
 export PWE_ENV_REL="usr/share/proxmox-wifi/share/pwe-wifi-payload.env"
 export PWE_INSTALL_PM_REL="usr/share/perl5/Proxmox/Install.pm"
 export PWE_INSTALL_PM_PATCH="$PWE_ISO_DIR/patches/install-pm-wifi-payload-hook.patch"
+export PWE_UNCONFIGURED_REL="usr/sbin/unconfigured.sh"
+export PWE_UNCONFIGURED_STOCK_SHA="51ad3394923ef5567ccc0a021f3b3c363e123339ca648a8a131154a6723d5019"
+export PWE_LIVE_DHCP_MARKER="# PWE-WIFI-LIVE-DHCP-V1"
+export PWE_LIVE_DHCP_PATCH="$PWE_ISO_DIR/patches/unconfigured-live-dhcp.patch"
 export PWE_RUNTIME_HOOK_SRC="$PWE_ISO_DIR/payload/pwe-wifi-payload-apply.sh"
 
 pwe_die() {

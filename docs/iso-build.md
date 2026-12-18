@@ -1,12 +1,12 @@
 # Proxmox Wi-Fi Edition ISO build pipeline (T8 / Milestone 7)
 
-**Scope:** build one reproducible, hybrid BIOS+UEFI Proxmox Wi-Fi Edition ISO from the official Proxmox VE 9.3-1 ISO by consuming the T4-T7 components (`wl` driver/userspace payload, graphical Wi-Fi installer stage, persistent host Wi-Fi networking, routed/NAT guest networking) and the pinned target package pool.
+**Scope:** build one reproducible, hybrid BIOS+UEFI Proxmox Wi-Fi Edition ISO from the official Proxmox VE 9.3-1 ISO by consuming the T4-T7 components (`wl` driver/userspace payload, graphical Wi-Fi installer stage, persistent host Wi-Fi networking, routed/NAT guest networking), the T9-F5 live-boot pre-GUI DHCP fix, and the pinned target package pool.
 
 **Entry point:** `build/build-wifi-iso.sh`
 
 **Verified environment:** WSL2 Debian 13.5 (trixie), kernel `6.18.33.2-microsoft-standard-WSL2` x86_64, pinned toolchain from `build/versions/debian-13.5.tsv` (`xorriso 1.5.6-1.2+b1`, `squashfs-tools 1:4.6.1-1`, zstd 1.5.7, kmod 34.2, jq 1.7.1), native ext4 workspace. The Linux Mint 22.3 desktop remains unreachable from this session; use `ubuntu-24.04.tsv` and the same commands there.
 
-**Status:** End-to-end build implemented and exercised. Produces a single hybrid BIOS+UEFI ISO, `SHA256SUMS` and a deterministic manifest. Two independent rebuilds produce byte-identical ISOs (see §7 for recorded hashes). QEMU BIOS/UEFI boot/install is T9; physical Macmini7,1 testing is T10. No hardware boot success is claimed here.
+**Status:** End-to-end build implemented and exercised. Produces a single hybrid BIOS+UEFI ISO, `SHA256SUMS` and a deterministic manifest. Two independent rebuilds produce byte-identical ISOs (see §7 for recorded hashes). The T9 rework ISO includes the T5/T6/T7 fixes (F1 live `/dev/fd`, F2 ISC dhclient timeout, F3 `Type=wlan` pins, F4 association-aware boot verify) and the T8 live-boot pre-GUI DHCP fix (T9 F5). QEMU BIOS/UEFI boot/install re-verification is T9; physical Macmini7,1 testing is T10. No hardware boot success is claimed here.
 
 > **Licensing:** the ISO contains the proprietary Broadcom `wl` module and `pve-broadcom-sta-wl` `.deb`. Do not commit build outputs, `wl.ko`/`.deb`, or publish an ISO containing them without explicit legal/user approval. See `docs/wifi-driver.md` and `docs/risk-register.md`.
 
@@ -17,10 +17,12 @@
 | Path | Purpose |
 |---|---|
 | `build/build-wifi-iso.sh` | Single build entry point: preflight validation, official-ISO extraction, payload build, T4-T7 live/target injection, deterministic squashfs/ISO repack, full output validation, manifest/checksums publication |
-| `docs/iso-build.md` | This document (pipeline, exact commands, outputs, manifest, reproducibility, gaps) |
+| `iso/inject-live-dhcp.sh` | Idempotent, fail-closed injection of the T9-F5 live-boot DHCP patch into `usr/sbin/unconfigured.sh` (called by `iso/inject-wifi-live.sh`; pins stock SHA-256 `51ad3394923ef5567ccc0a021f3b3c363e123339ca648a8a131154a6723d5019`) |
+| `iso/patches/unconfigured-live-dhcp.patch` | Minimal `unconfigured.sh` diff: pre-GUI DHCP probe restricted to wired Ethernet links (requested VLAN links preserved), bounded with `timeout 30`, non-fatal on failure/timeout |
 | `iso/tests/test-build-wifi-iso.sh` | Self-contained fail-closed tests for CLI, manifest pins, workspace/output safety and official-ISO size/SHA-256 checks (21 checks; wired into `tests/run-component-tests.sh`) |
+| `iso/tests/test-unconfigured-dhcp.sh` | Patch application/idempotency/fail-closed tests plus functional tests of the patched DHCP block (wired-only selection, wireless/hwsim exclusion, VLAN preservation, timeout 30, non-fatal failure; 42 checks) |
 
-T8 changes no Proxmox installer logic, T4-T7 scripts/templates, driver pins, boot files, kernel or initrd. It orchestrates the already-verified components and repacks the ISO.
+T8 changes no Proxmox installer GUI/perl logic, T4-T7 scripts/templates, driver pins, boot files, kernel or initrd. Its only live-environment change besides orchestration is the documented pre-GUI DHCP patch in `unconfigured.sh` (T9 F5), required so Wi-Fi-only hosts reach the installer GUI.
 
 ---
 
@@ -124,7 +126,7 @@ Key manifest fields:
 - `driver.{name,package,upstream_version,source_package,source_version,module,package_deb,firmware,license}` (driver firmware is embedded in `wl.ko`; `external_files_required: false`)
 - `firmware.regulatory_database.{package,version,filename,sha256,signer,runtime_paths}`
 - `target_pool.{base_package_stanzas=554,added_packages=7,total_package_stanzas=561,packages[]}`
-- `payload.{driver_manifest_sha256,payload_manifest_sha256,live_file_count,components}`
+- `payload.{driver_manifest_sha256,payload_manifest_sha256,live_file_count,components}` (`components.live_dhcp_wired_only=true` records the `unconfigured.sh` fix)
 - `squashfs.{sha256,size_bytes,compression,compression_level,block_size,xattrs,exportable_nfs}`
 - `boot.{volume_id,volume_uuid,modification_date,bios_el_torito,uefi_el_torito,hybrid}`
 - `modifications.{iso_modified[],iso_added[],live_squashfs_added[],live_squashfs_modified[],boot_chain_unchanged[],initramfs_unchanged,base_squashfs_unchanged,dists_trixie_unchanged}`
@@ -159,9 +161,9 @@ The manifest contains no wall-clock timestamps or absolute workspace paths, so i
    - Require root; preflight work-dir root ownership/mode preservation and xattrs; run `build/check-build-env.sh`.
 2. **Extract official ISO:** `xorriso -osirrox on -indev "$ISO" -extract / "$ISO_TREE"`. Verify 554 `Packages:` stanzas, original `pve-installer.squashfs` SHA-256 `9bbcc0e4…99c1a4` and `pve-base.squashfs` SHA-256 `d903e63d…0fca4` (T2 architecture pins), and record SHA-256 values of the protected boot chain files.
 3. **Build payload from current sources:** `iso/build-wifi-payload.sh --manifest … --work /var/tmp/pwe-wifi-payload --out …/payload --driver-work /var/tmp/pwe-wlbuild --iso-tree "$ISO_TREE"`. Verifies kernel config, `wl.ko`/`.deb` pins (or rebuilds via `drivers/broadcom-wl/build-wl.sh`), seven target `.deb` hashes/control fields, regulatory DB files, and stages live files + hook + env + `Packages.stanzas`; payload `.pwe-wifi-payload` must equal the driver manifest SHA-256. `--no-driver-build` makes missing/mismatched driver artifacts fatal instead of rebuilding.
-4. **Unsquash installer + inject T4-T7 live payload:** single-threaded `unsquashfs -p 1 -no-progress -d "$INSTALLER_TREE" "$ISO_TREE/pve-installer.squashfs"`, then `iso/inject-wifi-live.sh "$INSTALLER_TREE" "$PAYLOAD_DIR" --manifest …` (wl.ko + blacklist + depmod, tools/libs/regdb, hook+env, Install.pm hook, T5 stage/proxinstall patch, T6 host-net, T7 guest-net, with its own installer verification). Tree inventory diff before/after must show no removals, exactly expected files added/modified, including `wl.ko`, `proxmox-wifi` hooks/stage/host-net/guest-net, `/usr/bin/proxinstall` and `/usr/share/perl5/Proxmox/Install.pm` (54 added, 13 modified in verified run).
+4. **Unsquash installer + inject T4-T7 live payload and live DHCP fix:** single-threaded `unsquashfs -p 1 -no-progress -d "$INSTALLER_TREE" "$ISO_TREE/pve-installer.squashfs"`, then `iso/inject-wifi-live.sh "$INSTALLER_TREE" "$PAYLOAD_DIR" --manifest …` (wl.ko + blacklist + depmod, tools/libs/regdb, hook+env, Install.pm hook, `unconfigured.sh` wired-only/bounded/non-fatal pre-GUI DHCP patch via `iso/inject-live-dhcp.sh`, T5 stage/proxinstall patch, T6 host-net, T7 guest-net, with its own installer verification). Tree inventory diff before/after must show no removals, exactly expected files added/modified, including `wl.ko`, `proxmox-wifi` hooks/stage/host-net/guest-net, `/usr/bin/proxinstall`, `/usr/share/perl5/Proxmox/Install.pm` and `/usr/sbin/unconfigured.sh` (54 added, 14 modified in verified run).
 5. **Inject target package pool:** `iso/inject-wifi-target-pool.sh "$ISO_TREE" "$PAYLOAD_DIR" --manifest …`. Inventory diff must show exactly the seven `.deb` files added and only `/proxmox/packages/Packages` modified; no removals; Packages count `554 -> 561`. `dists/trixie` is intentionally untouched (installer does not use it).
-6. **Initrd + payload verification:** extract `boot/initrd.img` (zstd cpio) to verify the unchanged-initrd policy; run `iso/verify-wifi-payload.sh --payload … --installer-root … --initrd-root … --iso-tree …` and require `RESULT: PASS` (83 checks in verified run).
+6. **Initrd + payload verification:** extract `boot/initrd.img` (zstd cpio) to verify the unchanged-initrd policy; run `iso/verify-wifi-payload.sh --payload … --installer-root … --initrd-root … --iso-tree …` and require `RESULT: PASS` (86 checks in verified run, including the `unconfigured.sh` pre-GUI DHCP fix checks).
 7. **Repack `pve-installer.squashfs`:**
    - Generate a deterministic path-sorted priority file for `mksquashfs -sort` (28,431 entries, priorities 1..N, spaces escaped; paths with leading/trailing whitespace, tabs or backslashes are rejected).
    - `mksquashfs "$INSTALLER_TREE" "$NEW_SQFS" -noappend -comp zstd -Xcompression-level 19 -b 1048576 -xattrs -exports -mkfs-time 1795610077 -all-time 1795610077 -root-time 1795610077 -sort "$SORT_FILE"`.
@@ -247,16 +249,17 @@ diff -u /var/tmp/pwe-t8-build/out1/proxmox-ve_9.3-1-pwe1-amd64.iso.manifest.json
   && echo MANIFESTS_IDENTICAL
 ```
 
-Recorded T8 evidence (WSL2 Debian 13.5, native ext4 workspace, verified official ISO `cc4fc97b…50bd36`; see `C:\Users\Connor\AppData\Local\Temp\helix-teamwork\0bc06ea9-7c6d-4ad2-bf74-d3a43b7f0d0c\t8-artifacts`):
+Recorded T8 rework evidence (WSL2 Debian 13.5, native ext4 workspace, verified official ISO `cc4fc97b…50bd36`; see `C:\Users\Connor\AppData\Local\Temp\helix-teamwork\0bc06ea9-7c6d-4ad2-bf74-d3a43b7f0d0c\t8-rework-artifacts`):
 
-- Two consecutive rebuilds produced **bit-identical ISO files**:
-  - ISO SHA-256: `b2bd8d62b4a84df96e00d92a43c80ecdf017e9296c38b0fa89358262ba8a4244`
-  - ISO size: `1815183360` bytes (886,320 × 2048-byte blocks)
-  - `/pve-installer.squashfs` SHA-256: `87eb98aaf5b6a754144e080f147201c17f32fc4ac91e53ae06c09303c35c21e3` (689,582,080 bytes)
+- Two consecutive clean-tree rebuilds produced **bit-identical ISO files**:
+  - ISO SHA-256: `7ff7d876ee0240f4fcdff07f5fa5c5dd159126ba59d25374e554cb944149b287`
+  - ISO size: `1815162880` bytes (886,310 × 2048-byte blocks)
+  - `/pve-installer.squashfs` SHA-256: `8243a67fc29226d2070f028e51d3c1acda05edd7e4b4cb0bce0bebc45fa7da30` (689,561,600 bytes)
   - `cmp` returned 0 and the build manifests were identical.
-- During verification, `--allow-dirty` was used for intermediate iterations; the final clean checks use the committed tree (`source.git_dirty: false`). The ISO content is independent of the dirty flag; the manifest records the clean source state. See the T8 handoff/artifacts for the final clean-build log and checksum.
+- The pre-rework T8 ISO (`b2bd8d62…a4244`, squashfs `87eb98aa…21e3`) was the T9 test subject; this rework rebuilds from the committed T5/T6/T7 rework sources plus the T8 live DHCP fix and has a new checksum.
+- During verification, `--allow-dirty` was used for an intermediate trial build; the final clean checks use the committed tree (`source.git_dirty: false`). The ISO content is independent of the dirty flag; the manifest records the clean source state. See the T8 rework handoff/artifacts for the final clean-build logs and checksums.
 
-**Environment note:** in this WSL session, loop-mounted ext4 images over `/mnt/g` drvfs and tmpfs workspaces showed transient I/O corruption under heavy read/write; builds were therefore performed on a native ext4 workspace inside WSL. The work-filesystem preflight rejects drvfs, and the full repacked-squashfs content verification plus output checksum verification ensure corrupted builds fail closed rather than publishing.
+**Environment note:** in this WSL session, loop-mounted ext4 images over `/mnt/g` drvfs and tmpfs workspaces showed transient I/O corruption under heavy read/write; builds were therefore performed on a native ext4 workspace inside WSL. Intermittent page-cache/file corruption was also observed during verification on the running WSL VM (different file hashes on repeated extraction); `wsl --shutdown` cleared it before the final clean builds. The work-filesystem preflight rejects drvfs, and the full repacked-squashfs content verification plus output checksum verification ensure corrupted builds fail closed rather than publishing — rerun after a failed content check rather than bypassing it.
 
 ---
 
@@ -287,7 +290,7 @@ jq '{pve:.proxmox.version,kernel:.proxmox.kernel.release,driver:.driver.upstream
    "$OUT/proxmox-ve_9.3-1-pwe1-amd64.iso.manifest.json"
 ```
 
-Expected build log checks: payload verification `83` passed/`0` failed; output ISO validation `108` passed/`0` failed; `repacked_squashfs_content_verified` true; `proxmox-ve_9.3-1-pwe1-amd64.iso: OK` from `sha256sum -c`.
+Expected build log checks: payload verification `86` passed/`0` failed; output ISO validation `108` passed/`0` failed; `repacked_squashfs_content_verified` true; `proxmox-ve_9.3-1-pwe1-amd64.iso: OK` from `sha256sum -c`.
 
 Component tests:
 
@@ -301,12 +304,19 @@ T8-specific fail-closed tests (21 checks) cover CLI errors, missing/malformed/mi
 bash iso/tests/test-build-wifi-iso.sh
 ```
 
+Live-boot pre-GUI DHCP fix tests (42 checks): patch applies cleanly to the stock `unconfigured.sh` DHCP context, injection fails closed on non-stock/partial/duplicate content and is idempotent, and functional tests run the patched DHCP block against a fake sysfs: wired Ethernet links probed only (wireless, hwsim/non-Ethernet and loopback excluded), explicit VLAN links preserved, `timeout 30` wrapper, and DHCP failure non-fatal without tripping the ERR trap:
+
+```bash
+bash iso/tests/test-unconfigured-dhcp.sh
+```
+
 ---
 
 ## 9. Handoff and open items
 
-- **T9 (tester):** boot the ISO in QEMU with BIOS and UEFI (no Secure Boot first, then the documented Secure Boot caveat), run the graphical installer with a synthetic Wi-Fi/Ethernet environment, validate installation and target networking. T8 validated the boot configuration structurally and by hash-preserving all signed boot files; it did not execute a QEMU boot.
-- **T10 (tester/hardware):** boot on Macmini7,1, verify BCM4360 `wl` load, scan/WPA2, persistent Wi-Fi, web UI, guest NAT/DHCP. Secure Boot lockdown rejects unsigned `wl.ko`; disable Secure Boot or sign/MOK-enroll the module (T3/T4 caveat).
+- **T9 (tester):** re-run QEMU BIOS/UEFI boot, installer flow and installed-system checks on the rework ISO (`7ff7d876…b287`): confirm F1/F2/F3/F4 fixes and that F5 is resolved (with hwsim loaded and no Ethernet DHCP, `unconfigured.sh` must skip wireless interfaces, reach the installer GUI, and `dhclient -v` must not abort on `hwsim0` or stall on `wlan0`; a bounded 30 s wait applies if only an unplugged Ethernet NIC is present). T8 validated the boot configuration structurally and by hash-preserving all signed boot files; it did not execute a QEMU boot.
+- **T10 (tester/hardware):** boot on Macmini7,1, verify BCM4360 `wl` load, scan/WPA2, persistent Wi-Fi, web UI, guest NAT/DHCP, and confirm the live pre-GUI DHCP fix reaches the installer GUI on Wi-Fi-only hardware. Secure Boot lockdown rejects unsigned `wl.ko`; disable Secure Boot or sign/MOK-enroll the module (T3/T4 caveat).
+- **Live-boot DHCP modification:** the only stock live script modified by T8 is `/usr/sbin/unconfigured.sh`. `setup_live_wired_links()` selects ARPHRD_ETHER interfaces without `wireless`/`phy80211`, explicit `proxmox-vlan=` links remain unchanged, `dhclient -v` runs under `timeout 30`, and failure/timeout logs and continues. Stock SHA-256 is pinned in `iso/inject-live-dhcp.sh`; unexpected or partially patched content fails closed.
 - **Licensing (reviewer):** ISO contains proprietary Broadcom code. Do not publish the ISO or `wl.ko`/`.deb` without explicit user/legal approval. Build outputs are gitignored and must not be committed.
 - **Kernel updates:** `wl.ko` and the target package are pinned to `7.0.14-30-pve`; kernel upgrades orphan the driver until rebuilt against matching headers.
 - **Official ISO source integrity:** always verify `cc4fc97b…50bd36`; the T3 copy `~/pwe-build/t3-iso/iso-fresh-copy.iso` was verified for T8. (The `/mnt/g/pwe-t2` backup copy had drifted by the end of T8 and must not be trusted without re-downloading/verifying.)

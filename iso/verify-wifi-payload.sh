@@ -749,6 +749,31 @@ check_payload_dir() {
     echo
 }
 
+# --- Live-boot pre-GUI DHCP fix (T9 F5) -------------------------------------
+check_live_unconfigured() { # <env> <root>
+    local env=$1 root=$2 f="$2/$PWE_UNCONFIGURED_REL" count
+    if [ -f "$f" ] && [ ! -L "$f" ] && [ -x "$f" ]; then
+        ok "$env" "unconfigured.sh present and executable: /$PWE_UNCONFIGURED_REL"
+    else
+        bad "$env" "unconfigured.sh missing or not executable: $f"
+        return 0
+    fi
+    count=$(grep -cF "$PWE_LIVE_DHCP_MARKER" "$f" || true)
+    if [ "$count" = "1" ] \
+        && grep -qF 'setup_live_wired_links() {' "$f" \
+        && grep -qF 'timeout 30 dhclient -v $live_wired_links || echo' "$f" \
+        && ! grep -qF '    dhclient -v' "$f"; then
+        ok "$env" "pre-GUI DHCP probes wired links only, bounded 30s and non-fatal"
+    else
+        bad "$env" "live pre-GUI DHCP fix missing/incomplete in /$PWE_UNCONFIGURED_REL (markers=$count)"
+    fi
+    if bash -n "$f" 2>/dev/null; then
+        ok "$env" "unconfigured.sh passes bash -n"
+    else
+        bad "$env" "unconfigured.sh has syntax errors"
+    fi
+}
+
 # --- Installer tree checks (extracted pve-installer.squashfs after injection) -
 check_installer_root() {
     local root=$1 env=installer
@@ -760,6 +785,7 @@ check_installer_root() {
     check_modprobe_metadata "$env" "$root" "$moddir"
     check_kernel_config "$env" "$root"
     check_install_hook "$env" "$root"
+    check_live_unconfigured "$env" "$root"
     check_hostnet_live "$env" "$root"
     check_guestnet_live "$env" "$root"
     local rel missing_count=0
@@ -807,6 +833,7 @@ check_live_root() {
     check_modprobe_metadata "$env" "$root" "$moddir"
     check_kernel_config "$env" "$root"
     check_install_hook "$env" "$root"
+    check_live_unconfigured "$env" "$root"
     check_hostnet_live "$env" "$root"
     check_guestnet_live "$env" "$root"
     local bin
