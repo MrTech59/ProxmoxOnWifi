@@ -117,6 +117,219 @@ fi
     && ok "failed preflight writes no checksums or manifest" \
     || bad "failed preflight writes no checksums or manifest"
 
+# --- package pool / dists/trixie integrity verifier fixtures ----------------
+# Source the build script (without running main) and exercise the fail-closed
+# verifiers used for the official tree, the updated tree and the output ISO.
+VRES="$TMP/verifier-results.txt"
+: >"$VRES"
+(
+    set --
+    # shellcheck source=/dev/null
+    source "$BUILD" >/dev/null 2>&1
+    set +e
+    trap - ERR EXIT
+
+    FX="$TMP/verifier-fixture"
+    ROOT="$FX/root"
+    PKGDIR="$ROOT/proxmox/packages"
+    TRIXIE="$ROOT/dists/trixie"
+    DISTDIR="$TRIXIE/pve/binary-amd64"
+
+    v_ok() { printf 'ok   - %s\n' "$1" >>"$VRES"; }
+    v_bad() { printf 'FAIL - %s\n' "$1" >>"$VRES"; }
+    v_pass() { # <description> <command...>
+        local desc=$1 out
+        shift
+        if out=$("$@" 2>&1); then
+            v_ok "$desc"
+        else
+            v_bad "$desc (expected success, got: ${out//$'\n'/ | })"
+        fi
+    }
+    v_fail() { # <description> <message substring> <command...>
+        local desc=$1 pat=$2 out rc
+        shift 2
+        out=$("$@" 2>&1)
+        rc=$?
+        if [ "$rc" -ne 0 ] && [[ "$out" == *"$pat"* ]]; then
+            v_ok "$desc"
+        else
+            v_bad "$desc (rc=$rc, expected '$pat', got: ${out//$'\n'/ | })"
+        fi
+    }
+
+    write_pool_index() {
+        local alpha_sha beta_sha alpha_size beta_size
+        alpha_sha=$(sha256sum "$PKGDIR/alpha_1.0_amd64.deb" | awk '{print $1}')
+        beta_sha=$(sha256sum "$PKGDIR/beta_1.0_amd64.deb" | awk '{print $1}')
+        alpha_size=$(stat -c %s "$PKGDIR/alpha_1.0_amd64.deb")
+        beta_size=$(stat -c %s "$PKGDIR/beta_1.0_amd64.deb")
+        {
+            printf 'Package: alpha\nFilename: ./alpha_1.0_amd64.deb\nSize: %s\nSHA256: %s\n\n' "$alpha_size" "$alpha_sha"
+            printf 'Package: beta\nFilename: ./beta_1.0_amd64.deb\nSize: %s\nSHA256: %s\n\n' "$beta_size" "$beta_sha"
+        } >"$PKGDIR/Packages"
+    }
+
+    write_dists_release() { # <Packages-line-path> <Packages.gz-line-path>
+        local pkgs_sha pkgs_size pkgz_sha pkgz_size
+        pkgs_sha=$(sha256sum "$DISTDIR/Packages" | awk '{print $1}')
+        pkgs_size=$(stat -c %s "$DISTDIR/Packages")
+        pkgz_sha=$(sha256sum "$DISTDIR/Packages.gz" | awk '{print $1}')
+        pkgz_size=$(stat -c %s "$DISTDIR/Packages.gz")
+        printf 'Suite: trixie\nSHA256:\n %s %s %s\n %s %s %s\n' \
+            "$pkgs_sha" "$pkgs_size" "$1" "$pkgz_sha" "$pkgz_size" "$2" >"$TRIXIE/Release"
+        # shellcheck disable=SC2034  # read by sourced verify_dists_trixie_dir
+        BASE_DISTS_RELEASE_SHA=$(sha256sum "$TRIXIE/Release" | awk '{print $1}')
+    }
+
+    make_fixtures() {
+        rm -rf -- "$FX"
+        mkdir -p -- "$PKGDIR" "$DISTDIR" "$FX/state" || return 1
+        # shellcheck disable=SC2034  # read by sourced verify_* functions
+        STATE_DIR="$FX/state"
+        printf 'alpha-package-bytes\n' >"$PKGDIR/alpha_1.0_amd64.deb"
+        printf 'beta-package-bytes\n' >"$PKGDIR/beta_1.0_amd64.deb"
+        write_pool_index
+        cp -- "$PKGDIR/alpha_1.0_amd64.deb" "$DISTDIR/alpha_1.0_amd64.deb"
+        ln -s -- ../../../../proxmox/packages/beta_1.0_amd64.deb "$DISTDIR/beta_1.0_amd64.deb"
+        printf 'packages-gz-fixture\n' >"$DISTDIR/Packages.gz"
+        local alpha_sha beta_sha alpha_size beta_size
+        alpha_sha=$(sha256sum "$PKGDIR/alpha_1.0_amd64.deb" | awk '{print $1}')
+        beta_sha=$(sha256sum "$PKGDIR/beta_1.0_amd64.deb" | awk '{print $1}')
+        alpha_size=$(stat -c %s "$PKGDIR/alpha_1.0_amd64.deb")
+        beta_size=$(stat -c %s "$PKGDIR/beta_1.0_amd64.deb")
+        {
+            printf 'Package: alpha\nFilename: dists/trixie/pve/binary-amd64/alpha_1.0_amd64.deb\nSize: %s\nSHA256: %s\n\n' "$alpha_size" "$alpha_sha"
+            printf 'Package: beta\nFilename: dists/trixie/pve/binary-amd64/beta_1.0_amd64.deb\nSize: %s\nSHA256: %s\n\n' "$beta_size" "$beta_sha"
+        } >"$DISTDIR/Packages"
+        write_dists_release pve/binary-amd64/Packages pve/binary-amd64/Packages.gz
+    }
+
+    make_fixtures
+    packages_index_tsv "$PKGDIR/Packages" "$FX/index.tsv"
+    if [ "$(wc -l <"$FX/index.tsv" | tr -d '[:space:]')" -eq 3 ] && grep -q $'^COUNT\t2$' "$FX/index.tsv"; then
+        v_ok "packages_index_tsv emits two digest rows and COUNT 2"
+    else
+        v_bad "packages_index_tsv emits two digest rows and COUNT 2"
+    fi
+
+    v_pass "package pool fixture verifies 2 entries" \
+        verify_package_pool_dir "$ROOT" "fixture pool" 2
+
+    make_fixtures
+    v_fail "package pool rejects wrong expected count" "expected 3" \
+        verify_package_pool_dir "$ROOT" "fixture pool" 3
+
+    make_fixtures
+    printf 'x' >>"$PKGDIR/alpha_1.0_amd64.deb"
+    v_fail "package pool rejects package size mismatch" "size mismatch for alpha_1.0_amd64.deb" \
+        verify_package_pool_dir "$ROOT" "fixture pool" 2
+
+    make_fixtures
+    printf 'X' | dd of="$PKGDIR/alpha_1.0_amd64.deb" bs=1 seek=0 conv=notrunc status=none
+    v_fail "package pool rejects package SHA-256 mismatch" "SHA-256 mismatch for alpha_1.0_amd64.deb" \
+        verify_package_pool_dir "$ROOT" "fixture pool" 2
+
+    make_fixtures
+    rm -f -- "$PKGDIR/beta_1.0_amd64.deb"
+    v_fail "package pool rejects missing package file" "missing or not a regular file: beta_1.0_amd64.deb" \
+        verify_package_pool_dir "$ROOT" "fixture pool" 2
+
+    make_fixtures
+    rm -f -- "$PKGDIR/beta_1.0_amd64.deb"
+    ln -s -- alpha_1.0_amd64.deb "$PKGDIR/beta_1.0_amd64.deb"
+    v_fail "package pool rejects symlinked package file" "missing or not a regular file: beta_1.0_amd64.deb" \
+        verify_package_pool_dir "$ROOT" "fixture pool" 2
+
+    make_fixtures
+    grep -v '^SHA256: ' "$PKGDIR/Packages" >"$PKGDIR/Packages.new"
+    mv -- "$PKGDIR/Packages.new" "$PKGDIR/Packages"
+    v_fail "package pool rejects malformed Packages stanza" "malformed Packages stanza" \
+        verify_package_pool_dir "$ROOT" "fixture pool" 2
+
+    make_fixtures
+    sed -i 's#^Filename: ./alpha_1.0_amd64.deb$#Filename: ../alpha_1.0_amd64.deb#' "$PKGDIR/Packages"
+    v_fail "package pool rejects unsafe Filename" "unsafe Filename in Packages index" \
+        verify_package_pool_dir "$ROOT" "fixture pool" 2
+
+    make_fixtures
+    printf 'extra\n' >"$PKGDIR/gamma_1.0_amd64.deb"
+    v_fail "package pool rejects unindexed .deb file" "package directory has 3 .deb files" \
+        verify_package_pool_dir "$ROOT" "fixture pool" 2
+
+    make_fixtures
+    v_pass "dists/trixie fixture verifies pinned Release and 2 entries" \
+        verify_dists_trixie_dir "$ROOT" "fixture dists" 2
+
+    make_fixtures
+    v_fail "dists/trixie rejects wrong expected count" "expected 3" \
+        verify_dists_trixie_dir "$ROOT" "fixture dists" 3
+
+    make_fixtures
+    printf 'Z' | dd of="$DISTDIR/Packages.gz" bs=1 seek=0 conv=notrunc status=none
+    v_fail "dists/trixie rejects Packages.gz SHA-256 mismatch" "pve/binary-amd64/Packages.gz SHA-256 mismatch" \
+        verify_dists_trixie_dir "$ROOT" "fixture dists" 2
+
+    make_fixtures
+    printf 'X' | dd of="$DISTDIR/alpha_1.0_amd64.deb" bs=1 seek=0 conv=notrunc status=none
+    v_fail "dists/trixie rejects package SHA-256 mismatch" "dists/trixie package alpha_1.0_amd64.deb SHA-256 mismatch" \
+        verify_dists_trixie_dir "$ROOT" "fixture dists" 2
+
+    make_fixtures
+    ln -sfn -- ../../../../proxmox/packages/alpha_1.0_amd64.deb "$DISTDIR/beta_1.0_amd64.deb"
+    v_fail "dists/trixie rejects unexpected symlink target" "unexpected symlink target for dists/trixie/beta_1.0_amd64.deb" \
+        verify_dists_trixie_dir "$ROOT" "fixture dists" 2
+
+    make_fixtures
+    rm -f -- "$PKGDIR/beta_1.0_amd64.deb"
+    v_fail "dists/trixie rejects missing symlink target" "symlink target missing for dists/trixie/beta_1.0_amd64.deb" \
+        verify_dists_trixie_dir "$ROOT" "fixture dists" 2
+
+    make_fixtures
+    BASE_DISTS_RELEASE_SHA=0000000000000000000000000000000000000000000000000000000000000000
+    v_fail "dists/trixie rejects Release SHA-256 mismatch" "dists/trixie/Release SHA-256 mismatch" \
+        verify_dists_trixie_dir "$ROOT" "fixture dists" 2
+
+    make_fixtures
+    pkgs_sha=$(sha256sum "$DISTDIR/Packages" | awk '{print $1}')
+    pkgs_size=$(stat -c %s "$DISTDIR/Packages")
+    printf 'Suite: trixie\nSHA256:\n %s %s pve/binary-amd64/Packages\n' "$pkgs_sha" "$pkgs_size" >"$TRIXIE/Release"
+    # shellcheck disable=SC2034  # read by sourced verify_dists_trixie_dir
+    BASE_DISTS_RELEASE_SHA=$(sha256sum "$TRIXIE/Release" | awk '{print $1}')
+    v_fail "dists/trixie rejects Release without Packages.gz pin" "did not pin Packages and Packages.gz (found 1)" \
+        verify_dists_trixie_dir "$ROOT" "fixture dists" 2
+
+    make_fixtures
+    write_dists_release pve/binary-amd64/Packages ../escape
+    v_fail "dists/trixie rejects unsafe Release path" "unsafe path in dists/trixie/Release: ../escape" \
+        verify_dists_trixie_dir "$ROOT" "fixture dists" 2
+
+    make_fixtures
+    grep -v '^SHA256: ' "$DISTDIR/Packages" >"$DISTDIR/Packages.new"
+    mv -- "$DISTDIR/Packages.new" "$DISTDIR/Packages"
+    write_dists_release pve/binary-amd64/Packages pve/binary-amd64/Packages.gz
+    v_fail "dists/trixie rejects malformed Packages stanza" "malformed dists/trixie Packages stanza" \
+        verify_dists_trixie_dir "$ROOT" "fixture dists" 2
+
+    make_fixtures
+    printf 'extra\n' >"$DISTDIR/gamma_1.0_amd64.deb"
+    v_fail "dists/trixie rejects unindexed .deb entry" "dists/trixie has 3 .deb entries" \
+        verify_dists_trixie_dir "$ROOT" "fixture dists" 2
+
+    echo END >>"$VRES"
+)
+while IFS= read -r line; do
+    case "$line" in
+        "ok   - "*) PASS=$((PASS + 1)); printf '%s\n' "$line" ;;
+        "FAIL - "*) FAIL=$((FAIL + 1)); printf '%s\n' "$line" ;;
+        *) ;;
+    esac
+done <"$VRES"
+if ! grep -q '^END$' "$VRES"; then
+    FAIL=$((FAIL + 1))
+    echo "FAIL - package pool / dists verifier fixture subshell did not complete"
+fi
+
 echo
 echo "passed: $PASS"
 echo "failed: $FAIL"

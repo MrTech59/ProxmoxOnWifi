@@ -75,6 +75,8 @@ ISO_GPT_DISK_GUID_HEX=d074aae966b58f468007ee72a16b1a3a
 BASE_PACKAGE_COUNT=554
 BASE_INSTALLER_SQFS_SHA=9bbcc0e48587697d59ab66e0a7dd4c32bbcd613cfde6c376a994ceb56c99c1a4
 BASE_SQUASHFS_SHA=d903e63d91cd61fcc9fa83c501960181a6333457413bf21cf603e3cb9ca0fca4
+BASE_DISTS_RELEASE_SHA=2b31d1fdb5e557333171343c164356c6af920dbc49f220987e826166daa601c9
+BASE_DISTS_DEB_COUNT=327
 PROTECTED_FILES=(
     boot/linux26
     boot/initrd.img
@@ -115,6 +117,178 @@ need_cmd() {
 
 sha256_file() {
     sha256sum -- "$1" | awk '{print $1}'
+}
+
+# Emit one tab-separated record per Packages stanza:
+#   <sha256>\t<size>\t<Filename>
+# followed by:
+#   COUNT\t<stanza count>
+# Malformed stanzas become INVALID\t<Filename> records.
+packages_index_tsv() { # <Packages-index> <output-file>
+    local index=$1 out=$2
+    awk '
+        function flush() {
+            if (fn != "") {
+                if (sha == "" || size == "") {
+                    print "INVALID\t" fn
+                } else {
+                    print sha "\t" size "\t" fn
+                }
+                n++
+            }
+            fn=""; sha=""; size=""
+        }
+        /^Package: / { flush(); next }
+        /^Filename: / { fn=$2 }
+        /^SHA256: / { sha=$2 }
+        /^Size: / { size=$2 }
+        /^$/ { flush(); next }
+        END { flush(); print "COUNT\t" n }
+    ' "$index" >"$out"
+}
+
+verify_package_pool_dir() { # <iso-root> <label> <expected-package-count>
+    local root=$1 label=$2 expected=$3
+    local dir="$root/proxmox/packages"
+    local index="$dir/Packages"
+    [ -f "$index" ] || die "$label: Packages index missing: $index"
+    local tmp
+    tmp=$(mktemp "$STATE_DIR/.pool-index.XXXXXX") || die "$label: cannot create temporary index list"
+    packages_index_tsv "$index" "$tmp"
+
+    local sha size fn rel pkg_file actual_size actual_sha count='' entries=0 deb_count
+    while IFS=$'\t' read -r sha size fn; do
+        case "$sha" in
+            COUNT) count=$size; continue ;;
+            INVALID) die "$label: malformed Packages stanza for $size" ;;
+        esac
+        [ -n "$sha" ] || continue
+        [[ "$sha" =~ ^[0-9a-f]{64}$ ]] \
+            || die "$label: invalid SHA256 in Packages index for $fn"
+        [[ "$size" =~ ^[0-9]+$ ]] \
+            || die "$label: invalid Size in Packages index for $fn"
+        case "$fn" in
+            ./*) rel=${fn#./} ;;
+            *) die "$label: unsafe Filename in Packages index: $fn" ;;
+        esac
+        case "$rel" in
+            ''|.|..|*/*) die "$label: unsafe package path in Packages index: $fn" ;;
+        esac
+        pkg_file="$dir/$rel"
+        [ -f "$pkg_file" ] && [ ! -L "$pkg_file" ] \
+            || die "$label: package file missing or not a regular file: $rel"
+        actual_size=$(stat -c %s -- "$pkg_file")
+        [ "$actual_size" = "$size" ] \
+            || die "$label: size mismatch for $rel (got $actual_size, Packages says $size)"
+        actual_sha=$(sha256_file "$pkg_file")
+        [ "$actual_sha" = "$sha" ] \
+            || die "$label: SHA-256 mismatch for $rel (got $actual_sha, Packages says $sha)"
+        entries=$((entries + 1))
+    done <"$tmp"
+    rm -f -- "$tmp"
+
+    [ -n "$count" ] || die "$label: Packages index entry count missing"
+    [ "$entries" -eq "$count" ] \
+        || die "$label: verified $entries packages but Packages count is $count"
+    [ "$count" -eq "$expected" ] \
+        || die "$label: Packages index has $count packages, expected $expected"
+    deb_count=$(find "$dir" -maxdepth 1 -type f -name '*.deb' -printf '.' | wc -c | tr -d '[:space:]')
+    [ "$deb_count" -eq "$count" ] \
+        || die "$label: package directory has $deb_count .deb files, Packages index lists $count"
+    log "$label verified: $count packages match Packages SHA-256/size"
+}
+
+verify_dists_trixie_dir() { # <iso-root> <label> <expected-package-count>
+    local root=$1 label=$2 expected=$3
+    local trixie="$root/dists/trixie"
+    local release="$trixie/Release"
+    local pkgdir="$trixie/pve/binary-amd64"
+    local index="$pkgdir/Packages"
+    [ -f "$release" ] || die "$label: dists/trixie/Release missing"
+    local release_sha
+    release_sha=$(sha256_file "$release")
+    [ "$release_sha" = "$BASE_DISTS_RELEASE_SHA" ] \
+        || die "$label: dists/trixie/Release SHA-256 mismatch (got $release_sha, expected $BASE_DISTS_RELEASE_SHA)"
+    [ -f "$index" ] || die "$label: dists/trixie Packages index missing"
+
+    local rtmp
+    rtmp=$(mktemp "$STATE_DIR/.dists-release.XXXXXX") || die "$label: cannot create temporary Release list"
+    awk '
+        /^SHA256:/ { in_sha=1; next }
+        /^[A-Za-z0-9]+:/ { in_sha=0; next }
+        in_sha && NF == 3 && $3 != "Release" { print $1 "\t" $2 "\t" $3 }
+    ' "$release" >"$rtmp"
+    local sha size path f actual_size actual_sha checked=0
+    while IFS=$'\t' read -r sha size path; do
+        [ -n "$sha" ] || continue
+        case "$path" in
+            ''|*..*|/*) die "$label: unsafe path in dists/trixie/Release: $path" ;;
+        esac
+        f="$trixie/$path"
+        [ -f "$f" ] || die "$label: dists/trixie file missing: $path"
+        actual_size=$(stat -c %s -- "$f")
+        [ "$actual_size" = "$size" ] \
+            || die "$label: dists/trixie $path size mismatch (got $actual_size, Release says $size)"
+        actual_sha=$(sha256_file "$f")
+        [ "$actual_sha" = "$sha" ] \
+            || die "$label: dists/trixie $path SHA-256 mismatch (got $actual_sha, Release says $sha)"
+        checked=$((checked + 1))
+    done <"$rtmp"
+    rm -f -- "$rtmp"
+    [ "$checked" -eq 2 ] \
+        || die "$label: dists/trixie/Release SHA256 section did not pin Packages and Packages.gz (found $checked)"
+
+    local ptmp
+    ptmp=$(mktemp "$STATE_DIR/.dists-packages.XXXXXX") || die "$label: cannot create temporary Packages list"
+    packages_index_tsv "$index" "$ptmp"
+    local rel target count='' entries=0 deb_count
+    while IFS=$'\t' read -r sha size f; do
+        case "$sha" in
+            COUNT) count=$size; continue ;;
+            INVALID) die "$label: malformed dists/trixie Packages stanza for $f" ;;
+        esac
+        [ -n "$sha" ] || continue
+        [[ "$sha" =~ ^[0-9a-f]{64}$ ]] \
+            || die "$label: invalid SHA256 in dists/trixie Packages for $f"
+        [[ "$size" =~ ^[0-9]+$ ]] \
+            || die "$label: invalid Size in dists/trixie Packages for $f"
+        case "$f" in
+            dists/trixie/pve/binary-amd64/*) rel=${f#dists/trixie/pve/binary-amd64/} ;;
+            ./*) rel=${f#./} ;;
+            *) die "$label: unsafe Filename in dists/trixie Packages: $f" ;;
+        esac
+        case "$rel" in
+            ''|.|..|*/*) die "$label: unsafe dists/trixie package path: $f" ;;
+        esac
+        f="$pkgdir/$rel"
+        if [ -L "$f" ]; then
+            target=$(readlink -- "$f")
+            [ "$target" = "../../../../proxmox/packages/$rel" ] \
+                || die "$label: unexpected symlink target for dists/trixie/$rel: $target"
+            [ -f "$root/proxmox/packages/$rel" ] \
+                || die "$label: symlink target missing for dists/trixie/$rel"
+        elif [ ! -f "$f" ]; then
+            die "$label: dists/trixie package missing: $rel"
+        fi
+        actual_size=$(stat -L -c %s -- "$f")
+        [ "$actual_size" = "$size" ] \
+            || die "$label: dists/trixie package $rel size mismatch (got $actual_size, Packages says $size)"
+        actual_sha=$(sha256_file "$f")
+        [ "$actual_sha" = "$sha" ] \
+            || die "$label: dists/trixie package $rel SHA-256 mismatch (got $actual_sha, Packages says $sha)"
+        entries=$((entries + 1))
+    done <"$ptmp"
+    rm -f -- "$ptmp"
+
+    [ -n "$count" ] || die "$label: dists/trixie Packages entry count missing"
+    [ "$entries" -eq "$count" ] \
+        || die "$label: verified $entries dists/trixie packages but Packages count is $count"
+    [ "$count" -eq "$expected" ] \
+        || die "$label: dists/trixie Packages has $count entries, expected $expected"
+    deb_count=$(find "$pkgdir" -maxdepth 1 \( -type f -o -type l \) -name '*.deb' -printf '.' | wc -c | tr -d '[:space:]')
+    [ "$deb_count" -eq "$count" ] \
+        || die "$label: dists/trixie has $deb_count .deb entries, Packages lists $count"
+    log "$label verified: pinned Release + SHA256 indexes + $count package entries match"
 }
 
 path_is_under() { # <path> <dir>
@@ -512,6 +686,8 @@ extract_iso_tree() {
         sha=$(sha256_file "$ISO_TREE/$rel")
         printf '%s  %s\n' "$sha" "$rel" >>"$STATE_DIR/protected.sha256"
     done < <(printf '%s\n' "${PROTECTED_FILES[@]}" | LC_ALL=C sort)
+    verify_package_pool_dir "$ISO_TREE" "official ISO package pool" "$BASE_PKG_COUNT"
+    verify_dists_trixie_dir "$ISO_TREE" "official ISO dists/trixie" "$BASE_DISTS_DEB_COUNT"
     log "official tree extracted: $BASE_PKG_COUNT target package stanzas, protected boot files hashed"
 }
 
@@ -628,6 +804,8 @@ inject_target_pool() {
     TOTAL_PACKAGE_COUNT=$(grep -c '^Package: ' "$ISO_TREE/proxmox/packages/Packages" || true)
     [ "$TOTAL_PACKAGE_COUNT" -eq "$((BASE_PACKAGE_COUNT + PKG_COUNT))" ] \
         || die "Packages index stanza count is $TOTAL_PACKAGE_COUNT, expected $((BASE_PACKAGE_COUNT + PKG_COUNT))"
+    verify_package_pool_dir "$ISO_TREE" "updated ISO package pool" "$TOTAL_PACKAGE_COUNT"
+    verify_dists_trixie_dir "$ISO_TREE" "updated ISO dists/trixie" "$BASE_DISTS_DEB_COUNT"
     log "target package pool updated: $BASE_PACKAGE_COUNT -> $TOTAL_PACKAGE_COUNT Packages stanzas"
 }
 
@@ -1016,6 +1194,27 @@ validate_output_iso() {
         val_fixed_line "output Packages Filename for $pkg" "$packages_file" "Filename: ./$fn"
         val_fixed_line "output Packages SHA256 for $pkg" "$packages_file" "SHA256: $sha"
     done <"$PAYLOAD_DIR/packages.tsv"
+    mkdir -p -- "$val/output-tree/proxmox" "$val/output-tree/dists"
+    if xorriso -osirrox on -indev "$iso" \
+        -extract /proxmox/packages "$val/output-tree/proxmox/packages" \
+        -extract /dists/trixie "$val/output-tree/dists/trixie" \
+        >"$LOG_DIR/10-extract-output-pool.log" 2>&1; then
+        val_ok "extracted full /proxmox/packages and /dists/trixie trees from output ISO"
+    else
+        val_bad "failed to extract full /proxmox/packages and /dists/trixie trees from output ISO"
+    fi
+    if ( verify_package_pool_dir "$val/output-tree" "output ISO package pool" "$TOTAL_PACKAGE_COUNT" ) \
+        >"$val/verify-output-pool-full.log" 2>&1; then
+        val_ok "output ISO package pool matches Packages SHA-256/size for all $TOTAL_PACKAGE_COUNT entries"
+    else
+        val_bad "output ISO package pool verification failed (see $val/verify-output-pool-full.log)"
+    fi
+    if ( verify_dists_trixie_dir "$val/output-tree" "output ISO dists/trixie" "$BASE_DISTS_DEB_COUNT" ) \
+        >"$val/verify-output-dists.log" 2>&1; then
+        val_ok "output ISO dists/trixie matches pinned Release and Packages for all $BASE_DISTS_DEB_COUNT entries"
+    else
+        val_bad "output ISO dists/trixie verification failed (see $val/verify-output-dists.log)"
+    fi
     local micro="$val/micro-iso-tree"
     mkdir -p -- "$micro/proxmox"
     ln -s -- "$val/extracted/proxmox/packages" "$micro/proxmox/packages"
@@ -1273,6 +1472,8 @@ build_manifest() {
             uefi_el_torito: true,
             hybrid_system_area: true,
             boot_chain_files_unchanged: true,
+            package_pool_all_entries_verified: true,
+            dists_trixie_content_verified: true,
             sha256sums_verified: true
           },
           output: {
@@ -1299,7 +1500,9 @@ build_manifest() {
          and (.modifications.live_squashfs_added | length > 0)
          and (.modifications.live_squashfs_modified | length > 0)
          and .output.iso_filename == $iso
-         and .output.iso_sha256 == $sha' "$TMP_MANIFEST" >/dev/null \
+         and .output.iso_sha256 == $sha
+         and .verification.package_pool_all_entries_verified == true
+         and .verification.dists_trixie_content_verified == true' "$TMP_MANIFEST" >/dev/null \
         || die "generated build manifest failed schema validation"
     chmod 0644 "$TMP_MANIFEST"
     log "build manifest generated: $TMP_MANIFEST"
@@ -1339,7 +1542,7 @@ publish_outputs() {
 }
 
 main() {
-    need_cmd jq git xorriso blkid sha256sum realpath stat awk grep find sort comm join diff sed basename paste seq mksquashfs unsquashfs zstd cpio patch modinfo nm dpkg-deb dpkg-query mcopy python3
+    need_cmd jq git xorriso blkid sha256sum realpath stat awk grep find sort comm join diff sed basename paste seq mksquashfs unsquashfs zstd cpio patch modinfo nm dpkg-deb dpkg-query mcopy python3 mktemp wc tr readlink
     load_driver_manifest
     validate_paths
     check_source_tree
@@ -1374,4 +1577,6 @@ main() {
     fi
 }
 
-main "$@"
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    main "$@"
+fi
