@@ -77,6 +77,12 @@ are preflighted before any network write).
      `/etc/resolv.conf.pve-static` after `dhclient-script` rewrites it, and
      demotes the Wi-Fi default route to metric 100. Static uplink stanzas use
      `metric 100` directly. `--dhcp-dns` opts an uplink into lease DNS.
+   - Uplink link-down failover: `/etc/sysctl.d/90-pve-wifi-uplink-route.conf`
+     sets `net.ipv4.conf.all.ignore_routes_with_linkdown = 1`. When the
+     Ethernet cable is unplugged, its stale metric-0 default route is ignored
+     and the Wi-Fi metric-100 route carries traffic (host and NATed guests);
+     Ethernet becomes preferred again as soon as its link is up. Applied
+     immediately when the apply runs against a live root (`--target-root /`).
 
 6. **Boot units** (enabled for `multi-user.target`):
    `proxmox-wifi-recover.service` then `proxmox-wifi-verify.service`.
@@ -161,6 +167,13 @@ ifreload -a
 # optionally disable Wi-Fi persistence:
 mv /etc/network/interfaces.d/zz-proxmox-wifi /root/zz-proxmox-wifi.disabled
 ifreload -a
+```
+
+Remove the uplink failover sysctl with the Wi-Fi drop-in (optional):
+
+```bash
+rm -f /etc/sysctl.d/90-pve-wifi-uplink-route.conf
+sysctl -w net.ipv4.conf.all.ignore_routes_with_linkdown=0
 ```
 
 ## Exact commands (WSL Debian 13.5)

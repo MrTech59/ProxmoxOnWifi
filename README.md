@@ -58,6 +58,7 @@ No specific driver packaging method or installer patch is considered final until
 ```text
 .
 ├── build/          # Toolchain bootstrap/check, pinned versions, ISO build pipeline
+├── bundle/         # Offline host-bundle builder + install.sh zip (stock Proxmox over Ethernet -> Wi-Fi)
 ├── drivers/        # Broadcom wl build/packaging scripts and driver manifest
 ├── installer/      # Wi-Fi installer stage, Proxmox frontend patches
 ├── host-net/       # Persistent host wireless configuration and boot recovery

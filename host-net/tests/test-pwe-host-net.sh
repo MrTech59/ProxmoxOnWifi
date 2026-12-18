@@ -318,6 +318,8 @@ check "host.env iface=wlan0" "grep -qx 'PWE_WIFI_IFACE=wlan0' '$HOSTENV'"
 check "host.env kernel name recorded" "grep -qx 'PWE_WIFI_KERNEL_NAME=$IFACE_KERNEL' '$HOSTENV'"
 check "host.env method=dhcp" "grep -qx 'PWE_WIFI_METHOD=dhcp' '$HOSTENV'"
 check "host.env pinned-by=proxmox-wifi" "grep -qx 'PWE_WIFI_PINNED_BY=proxmox-wifi' '$HOSTENV'"
+check "uplink writes link-down route sysctl" "[[ -f '$TARGET/etc/sysctl.d/90-pve-wifi-uplink-route.conf' && \$(stat -c %a '$TARGET/etc/sysctl.d/90-pve-wifi-uplink-route.conf') == 644 ]]"
+check "uplink sysctl ignores link-down routes" "grep -qx 'net.ipv4.conf.all.ignore_routes_with_linkdown = 1' '$TARGET/etc/sysctl.d/90-pve-wifi-uplink-route.conf'"
 check "host.env has no secret" "! grep -qi 'psk\|$PSK' '$HOSTENV'"
 check "host.env deterministic (no timestamp)" "! grep -q 'TIMESTAMP\|CONFIGURED\|2026-' '$HOSTENV'"
 check "uplink resolv.conf unchanged" "[[ \$(sha256sum '$TARGET/etc/resolv.conf' | cut -d' ' -f1) == '$RESOLV_SHA_BEFORE' ]]"
@@ -386,6 +388,7 @@ check "mgmt resolv.conf mode 644" "[[ \$(stat -c %a '$TARGET/etc/resolv.conf') =
 check "mgmt host.env role=mngmt" "grep -qx 'PWE_WIFI_ROLE=mngmt' '$HOSTENV'"
 check "mgmt host.env iface=wlan0" "grep -qx 'PWE_WIFI_IFACE=wlan0' '$HOSTENV'"
 check "mgmt static has no dhclient hook/marker" "[[ ! -e '$TARGET/etc/dhcp/dhclient-exit-hooks.d/proxmox-wifi' && ! -e '$TARGET/etc/pve-wifi/dns-from-dhcp' ]]"
+check "mgmt has no uplink link-down sysctl" "[[ ! -e '$TARGET/etc/sysctl.d/90-pve-wifi-uplink-route.conf' ]]"
 check "plaintext PSK never stored in target" "! grep -R -q -- '$PSK' '$TARGET'"
 check "PSK hash only stored in mode-600 dropin" "[[ \$(grep -R -l -F '$PSK_HASH' '$TARGET/etc' | wc -l) -eq 1 && \$(stat -c %a '$DROPIN') == 600 ]]"
 
@@ -1063,6 +1066,41 @@ run_apply >/dev/null 2>&1 && ok "apply SSID with quotes succeeds" || bad "apply 
 check "SSID quote escaped in wpa-ssid" "grep -Fqx '    wpa-ssid \"Cafe \\\"WiFi\\\"\"' '$DROPIN'"
 check "host.env SSID sourceable and exact" "bash -c 'set -u; source \"\$1\"; [[ \"\$PWE_WIFI_SSID\" == \"Cafe \\\"WiFi\\\"\" ]]' _ '$HOSTENV'"
 SSID='TestNet'
+
+# ---------- test 14: --role override for hosts installed without Wi-Fi config ---
+# Stock PVE installed over Ethernet before wl existed: /etc/network/interfaces
+# has no wireless stanza, so role detection returns 'none'. --role supplies
+# the role explicitly without rewriting Ethernet/vmbr0 stanzas.
+init_sys; reset_target; write_resolv
+cat >"$IFACES" <<'EOF'
+auto lo
+iface lo inet loopback
+
+iface eth0 inet manual
+
+auto vmbr0
+iface vmbr0 inet dhcp
+	bridge-ports eth0
+	bridge-stp off
+	bridge-fd 0
+
+source /etc/network/interfaces.d/*
+EOF
+write_result dhcp 192.168.50.23 24 192.168.50.1 ''
+write_psk
+IFACES_SHA_BEFORE=$(sha256sum "$IFACES" | cut -d' ' -f1)
+expect_fail_unchanged "host without Wi-Fi stanza fails closed without --role" run_apply
+run_apply --role uplink >/dev/null 2>"$TMP/role.log" \
+    && ok "apply --role uplink succeeds on Ethernet-only host" \
+    || { bad "apply --role uplink succeeds on Ethernet-only host"; cat "$TMP/role.log"; }
+check "role override writes uplink dropin" "grep -qx 'iface wlan0 inet dhcp' '$DROPIN' && grep -qx 'auto wlan0' '$DROPIN'"
+check "role override preserves Ethernet interfaces byte-for-byte" "[[ \$(sha256sum '$IFACES' | cut -d' ' -f1) == '$IFACES_SHA_BEFORE' ]]"
+check "role override host.env role=uplink" "grep -qx 'PWE_WIFI_ROLE=uplink' '$HOSTENV'"
+init_sys; reset_target; ifaces_wifi_mgmt; write_resolv
+write_result static 192.168.1.20 24 192.168.1.1 192.168.1.1
+write_psk
+expect_fail_unchanged "conflicting --role against detected mngmt fails closed" run_apply --role uplink
+expect_fail_unchanged "invalid --role value rejected" run_apply --role bogus
 
 # ---------- summary ------------------------------------------------------------
 echo

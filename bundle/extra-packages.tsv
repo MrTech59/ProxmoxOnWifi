@@ -1,0 +1,24 @@
+# Extra .deb packages bundled so the bundle works offline on a Proxmox VE 9.3-1
+# host (Debian 13 trixie). install.sh skips any package already installed and
+# installs only the missing prerequisites before the seven pinned payload debs.
+# Columns: name<TAB>version<TAB>filename<TAB>url<TAB>sha256<TAB>size
+libnl-3-200	3.7.0-2	libnl-3-200_3.7.0-2_amd64.deb	https://deb.debian.org/debian/pool/main/libn/libnl3/libnl-3-200_3.7.0-2_amd64.deb	ce5c153953016be42def7b105f37d55eae07a9608d1dfe6bcb03cc017fc384cb	59432
+libnl-route-3-200	3.7.0-2	libnl-route-3-200_3.7.0-2_amd64.deb	https://deb.debian.org/debian/pool/main/libn/libnl3/libnl-route-3-200_3.7.0-2_amd64.deb	1c8c95542688996cff8e954583642b10a3bd78b69954f565fda62144c2bc3897	181704
+libdbus-1-3	1.16.2-2	libdbus-1-3_1.16.2-2_amd64.deb	https://deb.debian.org/debian/pool/main/d/dbus/libdbus-1-3_1.16.2-2_amd64.deb	bbcb711daff7e104b5f80f9b05475b6142674bfe65518a36a56e96a91068a3f5	177904
+libreadline8t64	8.2-6	libreadline8t64_8.2-6_amd64.deb	https://deb.debian.org/debian/pool/main/r/readline/libreadline8t64_8.2-6_amd64.deb	eeadf2b5e755c9f183883feea2d9b5b28560284275d5f54d3e55d0923b1d0967	168832
+readline-common	8.2-6	readline-common_8.2-6_all.deb	https://deb.debian.org/debian/pool/main/r/readline/readline-common_8.2-6_all.deb	f77e8aa0bf0de618f11cb0b21658a4ed60f177d63b3cf26d7fc3706b6d0eaaa9	69360
+dnsmasq-base	2.91-1+deb13u2	dnsmasq-base_2.91-1+deb13u2_amd64.deb	https://deb.debian.org/debian/pool/main/d/dnsmasq/dnsmasq-base_2.91-1+deb13u2_amd64.deb	fcf9e2d93795a0ca043fd22f0de96748c718b9411a5a48f9c0bb1bdb267d4639	507160
+libgmp10	2:6.3.0+dfsg-3	libgmp10_6.3.0+dfsg-3_amd64.deb	https://deb.debian.org/debian/pool/main/g/gmp/libgmp10_6.3.0+dfsg-3_amd64.deb	d0d0265eb01770f17afd0f7c8c0622f80479dcfbbe13653a0debeec61464e622	560220
+libhogweed6t64	3.10.1-1	libhogweed6t64_3.10.1-1_amd64.deb	https://deb.debian.org/debian/pool/main/n/nettle/libhogweed6t64_3.10.1-1_amd64.deb	b059ed155115ac09da295322de48ee1ed58ef5fa45edcc9e12ff0e94636ef25f	335240
+libidn2-0	2.3.8-2	libidn2-0_2.3.8-2_amd64.deb	https://deb.debian.org/debian/pool/main/libi/libidn2/libidn2-0_2.3.8-2_amd64.deb	90b039bcdc4578f8e1c4935adf8dbb525e36a164deefdbbb8c45bac347d48278	109096
+libunistring5	1.3-2	libunistring5_1.3-2_amd64.deb	https://deb.debian.org/debian/pool/main/libu/libunistring/libunistring5_1.3-2_amd64.deb	6dd3490bef06ea1096f32d10766b7e016cf579bfae8451d1b7df15ce05b8aa46	476768
+libnetfilter-conntrack3	1.1.0-1	libnetfilter-conntrack3_1.1.0-1_amd64.deb	https://deb.debian.org/debian/pool/main/libn/libnetfilter-conntrack/libnetfilter-conntrack3_1.1.0-1_amd64.deb	ffbac5d06fbe432d5171f2eb5b2504968377f27be133f72c81e71250a9957506	42064
+libmnl0	1.0.5-3	libmnl0_1.0.5-3_amd64.deb	https://deb.debian.org/debian/pool/main/libm/libmnl/libmnl0_1.0.5-3_amd64.deb	4ec9c1096e0b954e3bdb03a62314ee7f49999045d3d55be3e4ded520ffc9baf5	11928
+libnfnetlink0	1.0.2-3	libnfnetlink0_1.0.2-3_amd64.deb	https://deb.debian.org/debian/pool/main/libn/libnfnetlink/libnfnetlink0_1.0.2-3_amd64.deb	5e4c3c40a04ffdb4139e4bef1136585e151a8eb8c71efa6c7250b636b3c0d1b1	14416
+libnettle8t64	3.10.1-1	libnettle8t64_3.10.1-1_amd64.deb	https://deb.debian.org/debian/pool/main/n/nettle/libnettle8t64_3.10.1-1_amd64.deb	1b03d4a9cd9c8143ba50fe6396f36937e901a317d492d179f4596862c1731cfe	305436
+libnftables1	1.1.3-1	libnftables1_1.1.3-1_amd64.deb	https://deb.debian.org/debian/pool/main/n/nftables/libnftables1_1.1.3-1_amd64.deb	c7cbee3dce8452ae5c3c4269f6f52e96b896d36a46ea3c490e0e11e8ff359896	332448
+libnftnl11	1.2.9-1	libnftnl11_1.2.9-1_amd64.deb	https://deb.debian.org/debian/pool/main/libn/libnftnl/libnftnl11_1.2.9-1_amd64.deb	1b3eae46bfb9c6ab44e404797fb45278045f926d73974a84097ad47a3e27d983	65012
+libjansson4	2.14-2+b3	libjansson4_2.14-2+b3_amd64.deb	https://deb.debian.org/debian/pool/main/j/jansson/libjansson4_2.14-2+b3_amd64.deb	60707a62fe6c1228c3389b12a13ca4efd76defc5532473e547a29e99cf7d2a6e	39792
+libxtables12	1.8.11-2	libxtables12_1.8.11-2_amd64.deb	https://deb.debian.org/debian/pool/main/i/iptables/libxtables12_1.8.11-2_amd64.deb	4de5aa59faef5e98d6ba9f5f521a915be5641f224f597862f8d29e8319e8db16	31896
+iputils-ping	3:20240905-3	iputils-ping_20240905-3_amd64.deb	https://deb.debian.org/debian/pool/main/i/iputils/iputils-ping_20240905-3_amd64.deb	a78f6118527796bde8c34d410dda1e5457f4e4e2de080a0b852cd59d7058ef6f	51248
+isc-dhcp-client	4.4.3-P1-8	isc-dhcp-client_4.4.3-P1-8_amd64.deb	https://deb.debian.org/debian/pool/main/i/isc-dhcp/isc-dhcp-client_4.4.3-P1-8_amd64.deb	691860626bc342eaba61a8d397231a226d659bc28634d350d6daa83812790902	1099060

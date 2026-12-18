@@ -34,6 +34,9 @@
 #                                                       to Type=wlan; MAC/Name/
 #                                                       comments/mode preserved)
 #   /etc/pve-wifi/host.env                             (0644, non-secret)
+#   /etc/sysctl.d/90-pve-wifi-uplink-route.conf        (0644, uplink role: ignore
+#                                                       link-down Ethernet routes so
+#                                                       Wi-Fi metric 100 takes over)
 #   /etc/resolv.conf (+ /etc/resolv.conf.pve-static)   (Wi-Fi management DNS)
 #   /etc/pve-wifi/dns-from-dhcp                        (DHCP DNS opt-in marker)
 #   /etc/dhcp/dhclient-exit-hooks.d/proxmox-wifi       (0755, DHCP method)
@@ -47,7 +50,8 @@
 #
 # Usage:
 #   pwe-host-net-apply.sh --target-root DIR [--state-dir DIR]
-#                         [--canon-name NAME] [--dhcp-dns] [--help]
+#                         [--role mngmt|uplink] [--canon-name NAME]
+#                         [--dhcp-dns] [--help]
 
 set -Eeuo pipefail
 umask 022
@@ -61,6 +65,7 @@ TARGET_ROOT=${PWE_HN_TARGET_ROOT:-/target}
 STATE_DIR=${PWE_HN_STATE_DIR:-/run/proxmox-wifi}
 CANON_NAME=''
 DHCP_DNS=0
+ROLE_OVERRIDE=''
 
 usage() {
     sed -n '2,/^$/p' "$0"
@@ -68,6 +73,9 @@ usage() {
 Options:
   --target-root DIR   Target filesystem root (default: /target; use / on an installed host).
   --state-dir DIR     Installer Wi-Fi state dir (default: /run/proxmox-wifi).
+  --role ROLE         Force the Wi-Fi role (mngmt|uplink) when the interface is not yet
+                      referenced in /etc/network/interfaces (e.g. a host installed over
+                      Ethernet before the wl driver existed). Detected roles still win.
   --canon-name NAME   Force canonical interface name when no PVE pin exists (default: auto wlanN).
   --dhcp-dns          Let the Wi-Fi DHCP lease manage /etc/resolv.conf for an uplink role too.
   --help              Show this help.
@@ -78,12 +86,18 @@ while (($#)); do
     case "$1" in
         --target-root) TARGET_ROOT=$2; shift 2 ;;
         --state-dir) STATE_DIR=$2; shift 2 ;;
+        --role) ROLE_OVERRIDE=$2; shift 2 ;;
         --canon-name) CANON_NAME=$2; shift 2 ;;
         --dhcp-dns) DHCP_DNS=1; shift ;;
         --help|-h) usage; exit 0 ;;
         *) hn_die "unknown option '$1'"; usage; exit 2 ;;
     esac
 done
+case "$ROLE_OVERRIDE" in
+    '') ;;
+    mngmt|uplink) ;;
+    *) hn_die "invalid --role '$ROLE_OVERRIDE' (expected mngmt or uplink)"; exit 2 ;;
+esac
 
 export PWE_HN_TARGET_ROOT="$TARGET_ROOT"
 export PWE_HN_STATE_DIR="$STATE_DIR"
@@ -287,17 +301,24 @@ detect_out=${detect_out//$'\n'/}
 
 case "$detect_out" in
     mngmt|uplink)
+        if [[ -n "$ROLE_OVERRIDE" && "$ROLE_OVERRIDE" != "$detect_out" ]]; then
+            hn_die "'$IFACE_KERNEL'/'$CANON_NAME' is configured as role '$detect_out' in $IFACES_FILE; refusing conflicting --role '$ROLE_OVERRIDE'"
+            exit 1
+        fi
         ROLE=$detect_out
         ;;
     none)
-        if [[ -n "$PRIOR_ROLE" && "$PRIOR_MAC" == "$MAC" && "$PRIOR_KERNEL" == "$IFACE_KERNEL" ]] &&
+        if [[ -n "$ROLE_OVERRIDE" ]]; then
+            ROLE=$ROLE_OVERRIDE
+            hn_log "interface '$IFACE_KERNEL' is not referenced in $IFACES_FILE; using forced role '$ROLE'"
+        elif [[ -n "$PRIOR_ROLE" && "$PRIOR_MAC" == "$MAC" && "$PRIOR_KERNEL" == "$IFACE_KERNEL" ]] &&
             [[ -z "$PRIOR_IFACE" || "$PRIOR_IFACE" == "$CANON_NAME" ]]; then
             case "$PRIOR_ROLE" in
                 mngmt|uplink) ROLE=$PRIOR_ROLE ;;
                 *) hn_die "prior host.env has an invalid role '$PRIOR_ROLE'"; exit 1 ;;
             esac
         else
-            hn_die "cannot determine Wi-Fi role: '$IFACE_KERNEL'/'$CANON_NAME' is not referenced in $IFACES_FILE and no matching host.env exists"
+            hn_die "cannot determine Wi-Fi role: '$IFACE_KERNEL'/'$CANON_NAME' is not referenced in $IFACES_FILE and no matching host.env exists (pass --role mngmt|uplink to add Wi-Fi to an Ethernet-installed host)"
             exit 1
         fi
         ;;
@@ -410,6 +431,30 @@ hn_write_hostenv "$TARGET_ROOT" "$ROLE" "$CANON_NAME" "$IFACE_KERNEL" "$MAC" \
     "$SSID" "$METHOD" "$IPADDR" "$PREFIX" "$GATEWAY" "$DNS_NORM" "$OPEN" \
     "$PINNED_BY" "$ENABLE_DHCP_DNS" || exit 1
 hn_log "wrote $HOSTENV_TARGET (role=$ROLE, iface=$CANON_NAME)"
+
+# Uplink failover: when Ethernet management loses carrier, its stale default
+# route (metric 0) otherwise shadows the Wi-Fi route (metric 100) and sends
+# traffic into a link-down bridge. Ignoring link-down routes lets the kernel
+# fall back to wlan0 automatically and restores Ethernet preference on plug-in.
+SYSCTL_LINKDOWN="$TARGET_ROOT/etc/sysctl.d/90-pve-wifi-uplink-route.conf"
+if [[ "$ROLE" == uplink ]]; then
+    hn_write_file "$SYSCTL_LINKDOWN" 644 <<'EOF'
+# Proxmox Wi-Fi Edition: when the Ethernet management link is down, ignore
+# its stale routes so the Wi-Fi uplink (metric 100) carries traffic until
+# Ethernet returns; Ethernet is preferred again as soon as its link is up.
+net.ipv4.conf.all.ignore_routes_with_linkdown = 1
+EOF
+    hn_log "wrote $SYSCTL_LINKDOWN (ignore link-down Ethernet routes; Wi-Fi failover)"
+    if [[ "$TARGET_ROOT" == "/" ]] && command -v sysctl >/dev/null 2>&1; then
+        sysctl -w net.ipv4.conf.all.ignore_routes_with_linkdown=1 >/dev/null 2>&1 \
+            || hn_warn "could not apply ignore_routes_with_linkdown now (will apply on boot via $SYSCTL_LINKDOWN)"
+    fi
+else
+    if [[ -e "$SYSCTL_LINKDOWN" ]]; then
+        rm -f "$SYSCTL_LINKDOWN"
+        hn_log "removed $SYSCTL_LINKDOWN (uplink-only failover setting)"
+    fi
+fi
 
 # DNS: a Wi-Fi management install owns /etc/resolv.conf from the selected
 # Wi-Fi settings (static list or initial DHCP lease; DHCP renewals follow via

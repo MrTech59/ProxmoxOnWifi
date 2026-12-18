@@ -56,15 +56,22 @@ output and iterates it with a here-string instead.
 
 ## What gets provisioned into the target
 
-1. **`/etc/network/interfaces.d/zz-proxmox-wifi-guests`** (0644):
+1. **Managed bridge block in `/etc/network/interfaces`** (mode preserved):
    `auto vmbr100` + `iface vmbr100 inet static`, `address 10.10.10.1/24`,
-   `bridge-ports none`, `bridge-stp off`, `bridge-fd 0`. Sourced from
-   `/etc/network/interfaces` via `source /etc/network/interfaces.d/*`
-   (appended defensively if missing; PVE already emits it). Other stanzas are
-   never modified. Provisioning fails closed if the chosen bridge name already
-   exists in `/etc/network/interfaces`/`interfaces.d`, or if any bridge there
-   has a Wi-Fi interface in `bridge-ports` (stock `vmbr0`-over-Wi-Fi must be
-   fixed by T6 host-net first).
+   `bridge-ports none`, `bridge-stp off`, `bridge-fd 0`, wrapped in
+   `# BEGIN/END Proxmox Wi-Fi Edition guest bridge` markers. Proxmox VE's
+   network API/GUI does not parse sourced `interfaces.d` files, so the bridge
+   lives in the PVE-managed main file; that makes `vmbr100` appear in the
+   VM/CT bridge selector and `pvesh get /nodes/<node>/network`. The
+   `source /etc/network/interfaces.d/*` line is still ensured (for the Wi-Fi
+   drop-in). Other stanzas are preserved byte-for-byte; re-apply replaces the
+   managed block idempotently. A legacy
+   `/etc/network/interfaces.d/zz-proxmox-wifi-guests` from older builds is
+   removed after migration. Provisioning fails closed if the chosen bridge
+   name already exists as a foreign stanza in `/etc/network/interfaces` /
+   `interfaces.d`, or if any bridge there has a Wi-Fi interface in
+   `bridge-ports` (stock `vmbr0`-over-Wi-Fi must be fixed by T6 host-net
+   first).
 2. **`/etc/sysctl.d/90-pve-wifi-guest-nat.conf`** (0644):
    `net.ipv4.ip_forward=1`.
 3. **`/etc/pve-wifi/guest.env`** (0644, deterministic non-secret metadata):
@@ -216,7 +223,8 @@ the system `dnsmasq.service`.
 cat /etc/pve-wifi/guest.env
 ip -br link show vmbr100                 # exists after ifreload/reboot
 ip -o link show master vmbr100           # only guest taps (e.g. tap100i0), no wlan0/eth0
-ip -d link show vmbr100 | grep -E 'bridge|vlan' # port-less bridge; check /etc/network/interfaces.d
+ip -d link show vmbr100 | grep -E 'bridge|vlan' # port-less bridge; block lives in /etc/network/interfaces
+pvesh get /nodes/$(hostname)/network --output-format json  # vmbr100 listed as bridge
 grep -R 'bridge-ports' /etc/network/interfaces /etc/network/interfaces.d/
 sysctl net.ipv4.ip_forward               # = 1
 
@@ -277,7 +285,9 @@ bash guest-net/bin/pwe-guest-net-apply.sh --target-root / --remove
 # are preserved. Live kernel NAT rules persist until reboot or the stop above.
 ```
 
-`--remove` deletes: `zz-proxmox-wifi-guests`, `90-pve-wifi-guest-nat.conf`,
+`--remove` strips the managed bridge block from `/etc/network/interfaces`
+(preserving everything else and the file mode) and deletes any legacy
+`zz-proxmox-wifi-guests`, `90-pve-wifi-guest-nat.conf`,
 `guest.env`, `dnsmasq-guests.conf`, both guest systemd units and wants
 symlinks, `pwe-guestnat-apply.sh`, `pwe-guestnet-common.sh`, guest runtime
 templates and `README-guest-net.md`; it removes shared directories only when
@@ -300,9 +310,10 @@ is separate. Removing it returns the host to stock PVE networking behavior.
   skipped until then). Static guest addressing works out-of-box.
 - dnsmasq DHCP is IPv4 and bound only to the guest bridge; DNS is disabled on
   that instance (`port=0`) — guests use the DHCP-provided host resolver.
-- The guest bridge/ifupdown drop-in is sourced via `interfaces.d`; PVE's
-  network API preserves the `source` directive but does not manage sourced
-  interfaces in the GUI.
+- The guest bridge block is written directly into `/etc/network/interfaces`
+  so PVE's network API/GUI lists it; the Wi-Fi `wlan0` stanza remains in
+  `interfaces.d/zz-proxmox-wifi` (ifupdown2 uses it; PVE's GUI shows wlan0 as
+  an unmanaged runtime interface rather than a PVE-managed stanza).
 - In T6's auxiliary `uplink` role (Ethernet management + Wi-Fi), guest DHCP
   advertises the target `resolv.conf` (Ethernet DNS). If Ethernet is removed
   and Wi-Fi becomes the sole uplink, re-run with `--dhcp --dns <Wi-Fi DNS>`

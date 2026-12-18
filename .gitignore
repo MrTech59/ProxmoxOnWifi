@@ -25,3 +25,8 @@ __pycache__/
 
 # Local agent worktrees
 .helix-worktrees/
+
+# Host-bundle run logs and scratch outputs (may contain SSID/MAC/IP)
+bundle/logs/
+install-result.txt
+iso/Test1/

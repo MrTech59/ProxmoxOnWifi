@@ -156,11 +156,12 @@ else
     bad "guest-net apply (--dhcp) exits 0 against target root"
     cat "$TMP/apply.err" >&2
 fi
-DROPIN="$TARGET/etc/network/interfaces.d/zz-proxmox-wifi-guests"
-if [[ -f "$DROPIN" ]] && grep -qx '	bridge-ports none' "$DROPIN" && grep -qx '	address 10.10.10.1/24' "$DROPIN"; then
-    ok "generated bridge drop-in uses bridge-ports none and 10.10.10.1/24"
+if grep -qx '	bridge-ports none' "$TARGET/etc/network/interfaces" &&
+    grep -qx '	address 10.10.10.1/24' "$TARGET/etc/network/interfaces" &&
+    [[ ! -e "$TARGET/etc/network/interfaces.d/zz-proxmox-wifi-guests" ]]; then
+    ok "generated main interfaces bridge stanza uses bridge-ports none and 10.10.10.1/24"
 else
-    bad "generated bridge drop-in missing bridge-ports none/address"
+    bad "generated main interfaces bridge stanza missing bridge-ports none/address"
 fi
 if grep -qx 'PWE_GUEST_BRIDGE=vmbr100' "$TARGET/etc/pve-wifi/guest.env" &&
     grep -qx 'PWE_GUEST_DHCP_RANGE=10.10.10.100-10.10.10.200' "$TARGET/etc/pve-wifi/guest.env" &&
@@ -170,7 +171,7 @@ else
     bad "guest.env missing expected bridge/range/DNS"
 fi
 if ! grep -Eq 'bridge[-_]ports[[:space:]]+.*(wl|wlan|pwewan|pweeth)' \
-    "$TARGET/etc/network/interfaces" "$TARGET/etc/network/interfaces.d/zz-proxmox-wifi-guests"; then
+    "$TARGET/etc/network/interfaces"; then
     ok "generated target network config has no Wi-Fi/Ethernet uplink bridge port"
 else
     bad "generated target network config bridges an uplink"

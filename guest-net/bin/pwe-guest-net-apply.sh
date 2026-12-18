@@ -13,7 +13,12 @@
 # installed host with --target-root /.
 #
 # What it installs into the target root:
-#   /etc/network/interfaces.d/zz-proxmox-wifi-guests   bridge stanza (644)
+#   /etc/network/interfaces                            managed guest bridge
+#                                                       block (mode preserved;
+#                                                       PVE GUI/API only reads
+#                                                       the main file, not
+#                                                       sourced drop-ins)
+#   (legacy) /etc/network/interfaces.d/zz-proxmox-wifi-guests is removed
 #   /etc/sysctl.d/90-pve-wifi-guest-nat.conf           ip_forward=1 (644)
 #   /etc/pve-wifi/guest.env                            metadata (644, deterministic)
 #   /etc/pve-wifi/dnsmasq-guests.conf                  only with --dhcp (644)
@@ -88,10 +93,39 @@ TARGET_ROOT=${TARGET_ROOT%/}
 [[ -n "$TARGET_ROOT" ]] || TARGET_ROOT=/
 [[ -d "$TARGET_ROOT" ]] || { gn_die "target root '$TARGET_ROOT' does not exist"; exit 1; }
 
+IFACES_FILE="$TARGET_ROOT/etc/network/interfaces"
+MAIN_BEGIN='# BEGIN Proxmox Wi-Fi Edition guest bridge (managed by pwe-guest-net-apply)'
+MAIN_END='# END Proxmox Wi-Fi Edition guest bridge'
+
+# Remove a previous managed bridge block from a copy of /etc/network/interfaces.
+strip_guest_bridge_block() { # <in> <out>
+    local in=$1 out=$2
+    awk -v b="$MAIN_BEGIN" -v e="$MAIN_END" '
+        $0 == b { if (inblk) bad = 1; inblk = 1; next }
+        inblk && $0 == e { inblk = 0; next }
+        inblk { next }
+        { print }
+        END { if (inblk || bad) exit 2 }
+    ' "$in" >"$out"
+}
+
 # ---------------------------------------------------------------------------
 # Teardown (idempotent; does not require /etc/network/interfaces to exist)
 # ---------------------------------------------------------------------------
 if [[ "$REMOVE" == 1 ]]; then
+    if [[ -f "$IFACES_FILE" && ! -L "$IFACES_FILE" ]] &&
+        grep -qxF "$MAIN_BEGIN" "$IFACES_FILE"; then
+        rm_tmp=$(mktemp)
+        orig_mode=$(stat -c %a "$IFACES_FILE")
+        if strip_guest_bridge_block "$IFACES_FILE" "$rm_tmp"; then
+            chmod "$orig_mode" "$rm_tmp"
+            mv -f "$rm_tmp" "$IFACES_FILE"
+        else
+            rm -f "$rm_tmp"
+            gn_die "malformed guest bridge block in $IFACES_FILE; remove the BEGIN/END block manually"
+            exit 1
+        fi
+    fi
     for rel in \
         etc/network/interfaces.d/zz-proxmox-wifi-guests \
         etc/sysctl.d/90-pve-wifi-guest-nat.conf \
@@ -129,9 +163,8 @@ if [[ "$REMOVE" == 1 ]]; then
     exit 0
 fi
 
-IFACES_FILE="$TARGET_ROOT/etc/network/interfaces"
-[[ -f "$IFACES_FILE" ]] || {
-    gn_die "$IFACES_FILE not found; run after the installer generates it"
+[[ -f "$IFACES_FILE" && ! -L "$IFACES_FILE" ]] || {
+    gn_die "$IFACES_FILE not found (or is a symlink); run after the installer generates it"
     exit 1
 }
 
@@ -196,6 +229,7 @@ fi
 
 DROPIN_DIR="$TARGET_ROOT/etc/network/interfaces.d"
 DROPIN="$DROPIN_DIR/zz-proxmox-wifi-guests"
+OWNED_MARKER='Proxmox Wi-Fi Edition'
 SYSCTL_TARGET="$TARGET_ROOT/etc/sysctl.d/90-pve-wifi-guest-nat.conf"
 GUESTENV_TARGET="$TARGET_ROOT/etc/pve-wifi/guest.env"
 DNSMASQ_TARGET="$TARGET_ROOT/etc/pve-wifi/dnsmasq-guests.conf"
@@ -204,10 +238,32 @@ WANTS_DIR="$SYSTEMD_DIR/multi-user.target.wants"
 UNIT_NAT_TARGET="$SYSTEMD_DIR/proxmox-wifi-guestnat.service"
 UNIT_DHCP_TARGET="$SYSTEMD_DIR/proxmox-wifi-guestdhcp.service"
 
+# Scratch dir for rendered files and the stripped interfaces copy. All
+# preflight validation below happens before any target write.
+TMP=$(mktemp -d)
+cleanup() { rm -rf "$TMP"; }
+trap cleanup EXIT
+
+strip_guest_bridge_block "$IFACES_FILE" "$TMP/interfaces.stripped" || {
+    gn_die "malformed guest bridge block in $IFACES_FILE; remove the BEGIN/END block manually"
+    exit 1
+}
+
 # Fail closed: the guest bridge must not collide with any stock/other stanza.
+# Check the main interfaces file with our previous managed block stripped.
 bridge_conflict_file() {
     local file
-    for file in "$IFACES_FILE" "$DROPIN_DIR"/*; do
+    if awk -v br="$BRIDGE" '
+        /^[[:space:]]*(auto|allow-auto|allow-hotplug)[[:space:]]+/ {
+            for (i = 2; i <= NF; i++) if ($i == br) found = 1
+        }
+        $1 == "iface" && $2 == br { found = 1 }
+        END { exit(found ? 0 : 1) }
+    ' "$TMP/interfaces.stripped"; then
+        printf '%s\n' "$IFACES_FILE"
+        return 0
+    fi
+    for file in "$DROPIN_DIR"/*; do
         [[ -f "$file" ]] || continue
         [[ "$file" == "$DROPIN" ]] && continue
         if awk -v br="$BRIDGE" '
@@ -232,7 +288,7 @@ fi
 bridge_ports_over_wifi() {
     local file ports ports_lines port
     local -a port_list=()
-    for file in "$IFACES_FILE" "$DROPIN_DIR"/*; do
+    for file in "$TMP/interfaces.stripped" "$DROPIN_DIR"/*; do
         [[ -f "$file" ]] || continue
         [[ "$file" == "$DROPIN" ]] && continue
         # Capture awk output before looping. This script runs from the live
@@ -272,7 +328,6 @@ fi
 
 # Refuse to clobber user-owned files at our target paths; files generated by
 # an earlier run of this script (identified by marker) may be regenerated.
-OWNED_MARKER='Proxmox Wi-Fi Edition'
 check_owned_file() { # <dest> <expected-tmp> <label>
     local dest=$1 expected=$2 label=$3
     if [[ -L "$dest" ]]; then
@@ -291,10 +346,6 @@ check_owned_file() { # <dest> <expected-tmp> <label>
     fi
     return 0
 }
-
-TMP=$(mktemp -d)
-cleanup() { rm -rf "$TMP"; }
-trap cleanup EXIT
 
 # Render every owned file before any target mutation.
 PWE_TPL_BRIDGE=$BRIDGE PWE_TPL_ADDR=$ADDR \
@@ -319,7 +370,9 @@ if [[ "$WITH_DHCP" == 1 ]]; then
         >"$TMP/dnsmasq.conf" || exit 1
 fi
 
-# Preflight destinations.
+# Preflight destinations. The legacy interfaces.d drop-in (from older builds)
+# is tolerated only when it is ours; it is removed after the bridge stanza is
+# moved into the PVE-managed /etc/network/interfaces file.
 check_owned_file "$DROPIN" "$TMP/dropin" "guest bridge drop-in" || exit 1
 check_owned_file "$SYSCTL_TARGET" "$TMP/sysctl.conf" "sysctl drop-in" || exit 1
 check_owned_file "$GUESTENV_TARGET" "$TMP/guest.env" "guest.env metadata" || exit 1
@@ -368,24 +421,35 @@ write_if_changed() { # <src-tmp> <dest> <mode>
 # ---------------------------------------------------------------------------
 # Apply target configuration
 # ---------------------------------------------------------------------------
-# 1. Ensure /etc/network/interfaces sources interfaces.d (PVE generates it;
-#    append defensively once and preserve the rest of the file/mode).
-if ! grep -Eq '^[[:space:]]*(source|source-directory)[[:space:]]+/etc/network/interfaces\.d' "$IFACES_FILE"; then
-    ORIG_MODE=$(stat -c %a "$IFACES_FILE")
-    IFACES_TMP=$(mktemp "$(dirname -- "$IFACES_FILE")/.pwe-ifaces.XXXXXX")
-    cat -- "$IFACES_FILE" >"$IFACES_TMP"
-    if [[ -s "$IFACES_TMP" && "$(tail -c 1 "$IFACES_TMP" | wc -l)" -eq 0 ]]; then
-        printf '\n' >>"$IFACES_TMP"
+# 1. Write the bridge stanza into PVE's /etc/network/interfaces (not
+#    interfaces.d): Proxmox VE's network API/GUI does not parse sourced files,
+#    so a bridge defined only in interfaces.d is missing from VM/CT wizards.
+#    Keep interfaces.d sourced for the Wi-Fi drop-in; preserve the rest/mode.
+ORIG_MODE=$(stat -c %a "$IFACES_FILE")
+cp "$TMP/interfaces.stripped" "$TMP/interfaces.base"
+if ! grep -Eq '^[[:space:]]*(source|source-directory)[[:space:]]+/etc/network/interfaces\.d' "$TMP/interfaces.base"; then
+    if [[ -s "$TMP/interfaces.base" && "$(tail -c 1 "$TMP/interfaces.base" | wc -l)" -eq 0 ]]; then
+        printf '\n' >>"$TMP/interfaces.base"
     fi
-    printf '\n# Proxmox Wi-Fi Edition: include interfaces.d drop-ins (guest bridge).\nsource /etc/network/interfaces.d/*\n' >>"$IFACES_TMP"
-    chmod "$ORIG_MODE" "$IFACES_TMP"
-    mv -f -- "$IFACES_TMP" "$IFACES_FILE"
-    gn_log "added 'source /etc/network/interfaces.d/*' to $IFACES_FILE"
+    printf '\n# Proxmox Wi-Fi Edition: include interfaces.d drop-ins (Wi-Fi).\nsource /etc/network/interfaces.d/*\n' >>"$TMP/interfaces.base"
+fi
+cp "$TMP/interfaces.base" "$TMP/interfaces.new"
+if [[ -s "$TMP/interfaces.new" && "$(tail -c 1 "$TMP/interfaces.new" | wc -l)" -eq 0 ]]; then
+    printf '\n' >>"$TMP/interfaces.new"
+fi
+{
+    printf '%s\n' "$MAIN_BEGIN"
+    cat "$TMP/dropin"
+    printf '%s\n' "$MAIN_END"
+} >>"$TMP/interfaces.new"
+write_if_changed "$TMP/interfaces.new" "$IFACES_FILE" "$ORIG_MODE"
+gn_log "updated $IFACES_FILE (bridge=$BRIDGE addr=$ADDR bridge-ports none)"
+if [[ -e "$DROPIN" || -L "$DROPIN" ]]; then
+    rm -f "$DROPIN"
+    gn_log "removed legacy $DROPIN"
 fi
 
-# 2. Bridge drop-in, sysctl, metadata.
-write_if_changed "$TMP/dropin" "$DROPIN" 644
-gn_log "wrote $DROPIN (bridge=$BRIDGE addr=$ADDR bridge-ports none)"
+# 2. Sysctl and metadata.
 write_if_changed "$TMP/sysctl.conf" "$SYSCTL_TARGET" 644
 gn_log "wrote $SYSCTL_TARGET (ip_forward=1)"
 write_if_changed "$TMP/guest.env" "$GUESTENV_TARGET" 644

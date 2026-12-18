@@ -237,16 +237,16 @@ done
 bash "$APPLY" --target-root "$TARGET" >/dev/null 2>"$TMP/t1.log" \
     && ok "apply exits 0" || { bad "apply exits 0"; cat "$TMP/t1.log"; }
 
-DROPIN="$TARGET/etc/network/interfaces.d/zz-proxmox-wifi-guests"
-check "bridge dropin exists" "[[ -f '$DROPIN' ]]"
-check "dropin mode 644" "[[ \$(stat -c %a '$DROPIN') == 644 ]]"
-check "dropin marker" "grep -q 'Proxmox Wi-Fi Edition guest NAT bridge' '$DROPIN'"
-check "dropin bridge-ports none" "grep -qx '	bridge-ports none' '$DROPIN'"
-check "dropin no wlan/eth ports" "! grep -Eq 'bridge-ports.*(wl|wlan|eth)' '$DROPIN'"
-check "dropin address" "grep -qx '	address 10.10.10.1/24' '$DROPIN'"
-check "dropin auto vmbr100" "grep -qx 'auto vmbr100' '$DROPIN'"
-check "dropin iface vmbr100 static" "grep -qx 'iface vmbr100 inet static' '$DROPIN'"
-check "dropin bridge-stp/fd" "grep -qx '	bridge-stp off' '$DROPIN' && grep -qx '	bridge-fd 0' '$DROPIN'"
+IFACES_T="$TARGET/etc/network/interfaces"
+check "bridge stanza in main interfaces (PVE API/GUI visible)" "grep -qx 'iface vmbr100 inet static' '$IFACES_T' && grep -qx 'auto vmbr100' '$IFACES_T'"
+check "main interfaces mode preserved 644" "[[ \$(stat -c %a '$IFACES_T') == 644 ]]"
+check "managed bridge block markers" "grep -qxF '# BEGIN Proxmox Wi-Fi Edition guest bridge (managed by pwe-guest-net-apply)' '$IFACES_T' && grep -qxF '# END Proxmox Wi-Fi Edition guest bridge' '$IFACES_T'"
+check "bridge marker" "grep -q 'Proxmox Wi-Fi Edition guest NAT bridge' '$IFACES_T'"
+check "bridge bridge-ports none" "grep -qx '	bridge-ports none' '$IFACES_T'"
+check "bridge no wlan/eth ports" "! grep -Eq 'bridge-ports.*(wl|wlan|eth)' '$IFACES_T'"
+check "bridge address" "grep -qx '	address 10.10.10.1/24' '$IFACES_T'"
+check "bridge bridge-stp/fd" "grep -qx '	bridge-stp off' '$IFACES_T' && grep -qx '	bridge-fd 0' '$IFACES_T'"
+check "no legacy guest bridge dropin" "[[ ! -e '$TARGET/etc/network/interfaces.d/zz-proxmox-wifi-guests' ]]"
 check "interfaces.d source present" "grep -q '^source /etc/network/interfaces.d/\\*' '$TARGET/etc/network/interfaces'"
 check "eth0 stanza untouched" "grep -qx 'iface eth0 inet static' '$TARGET/etc/network/interfaces' && grep -qx '	address 192.168.1.10/24' '$TARGET/etc/network/interfaces'"
 check "wlan0 stanza untouched" "grep -qx 'iface wlan0 inet dhcp' '$TARGET/etc/network/interfaces'"
@@ -298,7 +298,8 @@ rc=$?
 snapshot_tree "$TARGET" >"$TMP/snap2"
 check "second apply exits 0" "[[ $rc -eq 0 ]]"
 check "second apply is byte/mode/symlink identical" "cmp -s '$TMP/snap1' '$TMP/snap2'"
-check "re-apply single auto line" "[[ \$(grep -c '^auto vmbr100' '$DROPIN') == 1 ]]"
+check "re-apply single auto line" "[[ \$(grep -c '^auto vmbr100' '$IFACES_T') == 1 ]]"
+check "re-apply single bridge block" "[[ \$(grep -c '^# BEGIN Proxmox Wi-Fi Edition guest bridge' '$IFACES_T') == 1 ]]"
 check "re-apply single source line" "[[ \$(grep -c 'interfaces\\.d' '$TARGET/etc/network/interfaces') == 1 ]]"
 
 # ---------- test 3: --dhcp dedicated dnsmasq instance -----------------------
@@ -355,8 +356,8 @@ new_target "$T2"
 bash "$APPLY" --target-root "$T2" --bridge vmbr50 --cidr 10.77.0.0/24 \
     --uplink wlan0 --dns 9.9.9.9 >/dev/null 2>"$TMP/t4.log" \
     && ok "custom apply exits 0" || { bad "custom apply"; cat "$TMP/t4.log"; }
-check "custom bridge dropin" "grep -qx 'iface vmbr50 inet static' '$T2/etc/network/interfaces.d/zz-proxmox-wifi-guests'"
-check "custom host ip derived" "grep -qx '	address 10.77.0.1/24' '$T2/etc/network/interfaces.d/zz-proxmox-wifi-guests'"
+check "custom bridge stanza in main interfaces" "grep -qx 'iface vmbr50 inet static' '$T2/etc/network/interfaces'"
+check "custom host ip derived" "grep -qx '	address 10.77.0.1/24' '$T2/etc/network/interfaces'"
 check "custom guest.env bridge" "grep -qx 'PWE_GUEST_BRIDGE=vmbr50' '$T2/etc/pve-wifi/guest.env'"
 check "custom guest.env cidr" "grep -qx 'PWE_GUEST_CIDR=10.77.0.0/24' '$T2/etc/pve-wifi/guest.env'"
 check "custom guest.env uplink pin" "grep -qx 'PWE_GUEST_UPLINK=wlan0' '$T2/etc/pve-wifi/guest.env'"
@@ -375,7 +376,7 @@ check "/26 DHCP range derived inside subnet" "grep -qx 'PWE_GUEST_DHCP_RANGE=10.
 
 new_target "$T2"
 bash "$APPLY" --target-root "$T2" --host-ip 10.10.10.50 --dhcp >/dev/null 2>&1
-check "custom host-ip applied" "grep -qx '	address 10.10.10.50/24' '$T2/etc/network/interfaces.d/zz-proxmox-wifi-guests'"
+check "custom host-ip applied" "grep -qx '	address 10.10.10.50/24' '$T2/etc/network/interfaces'"
 check "DHCP range avoids custom host ip" "grep -qx 'PWE_GUEST_DHCP_RANGE=10.10.10.100-10.10.10.200' '$T2/etc/pve-wifi/guest.env'"
 new_target "$T2"
 bash "$APPLY" --target-root "$T2" --host-ip 10.10.10.150 --dhcp >/dev/null 2>&1
@@ -418,7 +419,7 @@ expect_fail() { # <label> <args...>
     rc=$?
     after=$(sha256sum "$T2/etc/network/interfaces" "$T2/etc/network/interfaces.d"/* 2>/dev/null | sha256sum | cut -d' ' -f1)
     if [[ $rc -ne 0 && "$before" == "$after" ]] &&
-        ! ls "$T2/etc/network/interfaces.d/zz-proxmox-wifi-guests" >/dev/null 2>&1; then
+        ! grep -q 'BEGIN Proxmox Wi-Fi Edition guest bridge' "$T2/etc/network/interfaces"; then
         ok "$label rejected without writes"
     else
         bad "$label rejected without writes (rc=$rc)"
@@ -750,7 +751,8 @@ printf 'host wifi dropin\n' >"$T4/etc/network/interfaces.d/zz-proxmox-wifi"
 bash "$APPLY" --target-root "$T4" --remove >/dev/null 2>"$TMP/rm1.log"
 rc=$?
 check "--remove exits 0" "[[ $rc -eq 0 ]]"
-check "dropin removed" "[[ ! -e '$T4/etc/network/interfaces.d/zz-proxmox-wifi-guests' ]]"
+check "legacy dropin removed" "[[ ! -e '$T4/etc/network/interfaces.d/zz-proxmox-wifi-guests' ]]"
+check "bridge block removed from main interfaces" "! grep -q 'iface vmbr100\|BEGIN Proxmox Wi-Fi Edition guest bridge' '$T4/etc/network/interfaces'"
 check "sysctl removed" "[[ ! -e '$T4/etc/sysctl.d/90-pve-wifi-guest-nat.conf' ]]"
 check "guest.env removed" "[[ ! -e '$T4/etc/pve-wifi/guest.env' ]]"
 check "dnsmasq conf removed" "[[ ! -e '$T4/etc/pve-wifi/dnsmasq-guests.conf' ]]"
@@ -843,7 +845,7 @@ if [[ -n "$UNSHARE_MODE" ]]; then
     FD_RC=$?
     check "F1: namespace observes /dev/fd absent (live initrd layout)" '[[ "$FD_OUT" == *dev-fd-absent* ]]'
     check "F1: apply exits 0 without /dev/fd" "[[ $FD_RC -eq 0 ]]"
-    check "F1: apply without /dev/fd writes bridge drop-in" "[[ -f '$T5/etc/network/interfaces.d/zz-proxmox-wifi-guests' ]] && grep -qx '	bridge-ports none' '$T5/etc/network/interfaces.d/zz-proxmox-wifi-guests' && grep -qx '	address 10.10.10.1/24' '$T5/etc/network/interfaces.d/zz-proxmox-wifi-guests'"
+    check "F1: apply without /dev/fd writes bridge stanza to main interfaces" "grep -qx '	bridge-ports none' '$T5/etc/network/interfaces' && grep -qx '	address 10.10.10.1/24' '$T5/etc/network/interfaces' && [[ ! -e '$T5/etc/network/interfaces.d/zz-proxmox-wifi-guests' ]]"
     check "F1: apply without /dev/fd writes guest.env with DHCP/DNS" "grep -qx 'PWE_GUEST_BRIDGE=vmbr100' '$T5/etc/pve-wifi/guest.env' && grep -qx 'PWE_GUEST_DHCP=1' '$T5/etc/pve-wifi/guest.env' && grep -qx 'PWE_GUEST_DNS=192.168.1.1' '$T5/etc/pve-wifi/guest.env'"
     check "F1: apply without /dev/fd writes sysctl, dnsmasq config and units" "grep -qx 'net.ipv4.ip_forward=1' '$T5/etc/sysctl.d/90-pve-wifi-guest-nat.conf' && [[ -f '$T5/etc/pve-wifi/dnsmasq-guests.conf' && -f '$T5/etc/systemd/system/proxmox-wifi-guestnat.service' && -f '$T5/etc/systemd/system/proxmox-wifi-guestdhcp.service' ]]"
     check "F1: apply without /dev/fd preserves Ethernet bridge stanza" "grep -qx '	bridge-ports eth0' '$T5/etc/network/interfaces' && [[ \$(grep -c '^source /etc/network/interfaces.d/\\*$' '$T5/etc/network/interfaces') -eq 1 ]]"
