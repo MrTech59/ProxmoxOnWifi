@@ -20,10 +20,12 @@ installer/wifi/
 Live injection is handled by `iso/inject-wifi-installer.sh`, which
 `iso/inject-wifi-live.sh` calls after the T4 payload. The patched installer
 adds the Wi-Fi page only when `/sys/class/net` exposes a wireless interface;
-Ethernet-only installs keep the stock workflow. On success the stage fills the
-existing `Config` network fields and updates the in-memory `RunEnv` view so
-the stock `ipconf` page shows the wireless interface and live address, gateway
-and DNS. T6 persists the selected connection into the target
+Ethernet-only installs keep the stock workflow. Live-invoked stage scripts avoid
+bash process substitution (the live initrd has no `/dev/fd`), and DHCP uses a
+generated `dhclient-IFACE.conf` timeout accepted by ISC `dhclient` 4.4.3-P1.
+On success the stage fills the existing `Config` network fields and updates the
+in-memory `RunEnv` view so the stock `ipconf` page shows the wireless interface
+and live address, gateway and DNS. T6 persists the selected connection into the target
 (`host-net/`, invoked from the T4 `Install.pm` target hook only when
 `/run/proxmox-wifi/result.env` exists; see `docs/wifi-host-networking.md`).
 

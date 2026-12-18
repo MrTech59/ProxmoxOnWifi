@@ -143,13 +143,36 @@ EOF
 cat >"$TMP/bin/dhclient" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-leasefile=''
+leasefile='' pidfile='' conffile=''
+release=0
 prev=''
 for arg in "$@"; do
     if [[ "$prev" == -lf ]]; then leasefile=$arg; fi
+    if [[ "$prev" == -pf ]]; then pidfile=$arg; fi
+    if [[ "$prev" == -cf ]]; then conffile=$arg; fi
     prev=$arg
 done
-if [[ "${FAKE_DHCP_FAIL:-0}" == 1 ]]; then exit 1; fi
+skip_next=0
+for arg in "$@"; do
+    if ((skip_next)); then skip_next=0; continue; fi
+    case "$arg" in
+        -pf|-lf|-cf|-sf|-df|-e|-s|-p) skip_next=1 ;;
+        -1|-4|-6|-v|-d|-n|-w|-q) ;;
+        -r|-x|-i) release=1 ;;
+        -*) printf 'Unknown command: %s\n' "$arg" >&2; exit 1 ;;
+    esac
+done
+if [[ -n "${FAKE_DHCLIENT_LOG:-}" ]]; then printf '%s\n' "$*" >>"$FAKE_DHCLIENT_LOG"; fi
+if ((release)); then exit 0; fi
+if [[ -z "$conffile" || ! -r "$conffile" ]]; then
+    printf 'no readable -cf configuration supplied\n' >&2
+    exit 1
+fi
+# Emulate ISC dhclient config parsing for the generated timeout statement.
+if ! grep -Eq '^timeout [0-9]+;$' "$conffile"; then
+    printf '%s line 1: semicolon expected.\n' "$conffile" >&2
+    exit 1
+fi
 if [[ -n "$leasefile" ]]; then
 cat >"$leasefile" <<'LEASE'
 lease {
@@ -158,6 +181,8 @@ lease {
 }
 LEASE
 fi
+if [[ -n "$pidfile" ]]; then printf '%s\n' "$$" >"$pidfile"; fi
+if [[ "${FAKE_DHCP_FAIL:-0}" == 1 ]]; then exit 1; fi
 exit 0
 EOF
 
@@ -214,12 +239,15 @@ export WIFI_RF_KILL="$TMP/bin/rfkill"
 export WIFI_GETENT="$TMP/bin/getent"
 export WIFI_SLEEP="$TMP/bin/sleep"
 export WIFI_SCAN_WAIT=0
+export FAKE_DHCLIENT_LOG="$TMP/dhclient-args.log"
 
 STAGE="$TEST_ROOT/bin/pwe-wifi-stage.sh"
 PASS=0
 FAIL=0
+SKIP=0
 ok() { PASS=$((PASS + 1)); printf 'ok   - %s\n' "$1"; }
 bad() { FAIL=$((FAIL + 1)); printf 'not ok - %s\n' "$1" >&2; }
+skip() { SKIP=$((SKIP + 1)); printf 'skip - %s\n' "$1"; }
 check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
 
 reset_state() { rm -rf "$PWE_WIFI_STATE_DIR"; }
@@ -229,6 +257,52 @@ for f in "$TEST_ROOT"/bin/*.sh "$TEST_ROOT"/lib/*.sh; do
     bash -n "$f"
 done
 ok 'bash syntax checks'
+
+# F1 regression: the live initrd mounts devtmpfs over /dev, so /dev/fd is
+# absent and bash process substitution (`< <(...)`) fails there.
+ps_hits=$(grep -nE '<\(|>\(' "$TEST_ROOT/bin/pwe-wifi-stage.sh" "$TEST_ROOT"/lib/*.sh || true)
+check 'live stage scripts contain no bash process substitution' '[[ -z "$ps_hits" ]]'
+
+cat >"$TMP/run-without-dev-fd.sh" <<'EOF'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+STAGE=$1
+if ! mount -t tmpfs tmpfs /dev 2>/dev/null; then
+    printf 'cannot mount tmpfs over /dev in namespace\n' >&2
+    exit 125
+fi
+: >/dev/null
+chmod 666 /dev/null
+if [[ -e /dev/fd ]]; then
+    printf 'dev-fd-present\n' >&2
+    exit 90
+fi
+printf 'dev-fd-absent\n' >&2
+exec "$STAGE" detect --format tsv
+EOF
+chmod +x "$TMP/run-without-dev-fd.sh"
+
+fd_out=''
+fd_rc=125
+if command -v unshare >/dev/null 2>&1 && unshare -rm true 2>/dev/null; then
+    set +e
+    fd_out=$(unshare -rm bash "$TMP/run-without-dev-fd.sh" "$STAGE" 2>&1)
+    fd_rc=$?
+    set -e
+elif [[ "$(id -u)" -eq 0 ]] && unshare -m true 2>/dev/null; then
+    set +e
+    fd_out=$(unshare -m bash "$TMP/run-without-dev-fd.sh" "$STAGE" 2>&1)
+    fd_rc=$?
+    set -e
+fi
+if [[ $fd_rc -eq 125 ]]; then
+    skip 'detect with /dev/fd absent (mount namespace unavailable)'
+else
+    check 'detect observes /dev/fd absent (live initrd layout)' '[[ "$fd_out" == *"dev-fd-absent"* ]]'
+    check 'detect succeeds without /dev/fd' 'test "$fd_rc" -eq 0'
+    check 'detect lists wlan0 without /dev/fd' 'grep -q "^wlan0" <<<"$fd_out"'
+    check 'detect reports wl driver without /dev/fd' 'grep -q "wl" <<<"$fd_out"'
+fi
 
 # interface detection
 out=$("$STAGE" detect --format tsv)
@@ -269,10 +343,15 @@ check 'scan failure reports rfkill block' '[[ "$scan_fail" == *"rfkill"* ]]'
 
 # DHCP connect + handoff state
 reset_state
+: >"$TMP/dhclient-args.log"
 printf 'correct horse battery staple\n' | "$STAGE" connect \
     --iface wlan0 --ssid 'Test Net' --psk-stdin --method dhcp \
     --timeout 2 --verify-mode lan >"$TMP/connect.out" 2>"$TMP/connect.err"
 check 'DHCP connect succeeds' 'test -f "$PWE_WIFI_STATE_DIR/result.env"'
+check 'DHCP invokes dhclient with generated config' 'grep -q -- "-cf $PWE_WIFI_STATE_DIR/dhclient-wlan0.conf" "$TMP/dhclient-args.log"'
+check 'DHCP does not pass invalid -timeout flag to dhclient' '! grep -q -- "-timeout" "$TMP/dhclient-args.log"'
+check 'generated dhclient config records timeout' 'grep -qx "timeout 2;" "$PWE_WIFI_STATE_DIR/dhclient-wlan0.conf"'
+check 'generated dhclient config mode 600' 'test "$(stat -c %a "$PWE_WIFI_STATE_DIR/dhclient-wlan0.conf")" = 600'
 check 'result has expected IP' 'grep -q "ip=192.168.1.50" "$PWE_WIFI_STATE_DIR/result.env"'
 check 'result has expected prefix' 'grep -q "prefix=24" "$PWE_WIFI_STATE_DIR/result.env"'
 check 'result has DHCP gateway' 'grep -q "gateway=192.168.1.1" "$PWE_WIFI_STATE_DIR/result.env"'
@@ -363,6 +442,30 @@ check 'connectivity failure returns 14' 'test "$rc_ping" -eq 14'
 check 'connectivity failure names unreachable gateway' 'grep -qi "gateway 192.168.1.1 is not reachable" "$TMP/ping-fail.err"'
 check 'failed DHCP/connectivity leaves no result' '! test -e "$PWE_WIFI_STATE_DIR/result.env"'
 
+# F2 regression: verify the generated config/flags against a real ISC dhclient
+# when one is installed (mocked-dhclient tests above emulate its strict parser).
+real_dhclient=$(command -v dhclient || true)
+if [[ -n "$real_dhclient" ]] && command -v timeout >/dev/null 2>&1; then
+    real_state="$TMP/real-dhclient-state"
+    real_conf=$(PWE_WIFI_STATE_DIR="$real_state" bash -c '
+        set -Eeuo pipefail
+        source "$1/lib/pwe-wifi-backend.sh"
+        wifi_init_state
+        wifi_write_dhclient_conf wlan0 2
+        wifi_dhclient_conf wlan0
+    ' _ "$TEST_ROOT")
+    check 'real-dhclient config has timeout statement' 'grep -qx "timeout 2;" "$real_conf"'
+    check 'real-dhclient config mode 600' 'test "$(stat -c %a "$real_conf")" = 600'
+    set +e
+    real_out=$(timeout 10 "$real_dhclient" -1 -v -cf "$real_conf" \
+        -pf "$TMP/real-dhclient.pid" -lf "$TMP/real-dhclient.leases" pwe-noexist0 2>&1)
+    set -e
+    check 'real ISC dhclient accepts generated config and flags' '[[ "$real_out" != *"Unknown command"* && "$real_out" != *"expected"* && "$real_out" != *"syntax error"* ]]'
+    check 'real ISC dhclient reaches interface lookup' '[[ "$real_out" == *"pwe-noexist0"* ]]'
+else
+    skip 'real ISC dhclient compatibility (dhclient not installed)'
+fi
+
 # open network
 reset_state
 "$STAGE" connect --iface wlan0 --ssid 'Guest Wi-Fi' --open --method dhcp --timeout 2 >/dev/null 2>"$TMP/open.err"
@@ -441,5 +544,5 @@ rc_run_max=$?
 set -e
 check 'interactive run max retries offers Ethernet fallback' 'test "$rc_run_max" -eq 10 && [[ "$out" == *"Maximum Wi-Fi attempts reached"* ]]'
 
-printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+printf '\n%d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIP"
 ((FAIL == 0))

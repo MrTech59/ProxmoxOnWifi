@@ -235,13 +235,34 @@ EOF
     write_file("$BIN/dhclient", <<'EOF', 0755);
 #!/usr/bin/env bash
 set -euo pipefail
-leasefile=''
+leasefile='' pidfile='' conffile=''
+release=0
 prev=''
 for arg in "$@"; do
     if [[ "$prev" == -lf ]]; then leasefile=$arg; fi
+    if [[ "$prev" == -pf ]]; then pidfile=$arg; fi
+    if [[ "$prev" == -cf ]]; then conffile=$arg; fi
     prev=$arg
 done
-if [[ "${FAKE_DHCP_FAIL:-0}" == 1 ]]; then exit 1; fi
+skip_next=0
+for arg in "$@"; do
+    if ((skip_next)); then skip_next=0; continue; fi
+    case "$arg" in
+        -pf|-lf|-cf|-sf|-df|-e|-s|-p) skip_next=1 ;;
+        -1|-4|-6|-v|-d|-n|-w|-q) ;;
+        -r|-x|-i) release=1 ;;
+        -*) printf 'Unknown command: %s\n' "$arg" >&2; exit 1 ;;
+    esac
+done
+if ((release)); then exit 0; fi
+if [[ -z "$conffile" || ! -r "$conffile" ]]; then
+    printf 'no readable -cf configuration supplied\n' >&2
+    exit 1
+fi
+if ! grep -Eq '^timeout [0-9]+;$' "$conffile"; then
+    printf '%s line 1: semicolon expected.\n' "$conffile" >&2
+    exit 1
+fi
 if [[ -n "$leasefile" ]]; then
 cat >"$leasefile" <<'LEASE'
 lease {
@@ -250,6 +271,8 @@ lease {
 }
 LEASE
 fi
+if [[ -n "$pidfile" ]]; then printf '%s\n' "$$" >"$pidfile"; fi
+if [[ "${FAKE_DHCP_FAIL:-0}" == 1 ]]; then exit 1; fi
 exit 0
 EOF
 
@@ -510,6 +533,9 @@ sub scenario_wpa2_success {
     check(-f "$STATE/psk", 'backend passphrase state written');
     is(mode_of("$STATE/psk"), '0600', 'stored passphrase mode is 600');
     is(mode_of("$STATE/wpa_supplicant-wlan0.conf"), '0600', 'supplicant config mode is 600');
+    check(-f "$STATE/dhclient-wlan0.conf", 'backend generated dhclient config');
+    like(read_file("$STATE/dhclient-wlan0.conf"), qr/^timeout 30;$/m, 'dhclient config carries the connection timeout');
+    is(mode_of("$STATE/dhclient-wlan0.conf"), '0600', 'dhclient config mode is 600');
 
     my @leftover = glob("$STATE/psk-*");
     is(scalar(@leftover), 0, 'GUI passphrase temp file removed after connect');

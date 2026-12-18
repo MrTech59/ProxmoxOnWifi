@@ -62,6 +62,16 @@ Runtime state (/run/proxmox-wifi, dir 0700, files 0600)
   scan.tsv         latest scan
   wpa_supplicant-IFACE.conf/.pid/.log
   dhclient-IFACE.pid/.leases
+  dhclient-IFACE.conf    generated ISC dhclient config (mode 0600, "timeout N;")
+
+Live environment constraints
+---------------------------
+- The live initrd mounts devtmpfs over /dev, so /dev/fd is absent and bash
+  process substitution fails. Live-invoked T5 scripts must not use it
+  (wifi_detect_interfaces captures iw dev output and uses a here-string).
+- isc-dhcp-client 4.4.3-P1 rejects "-timeout". wifi_configure_dhcp writes
+  "timeout N;" to dhclient-IFACE.conf, invokes dhclient with -cf, bounds it
+  with timeout, and removes stale lease file/IPv4 before a fresh DISCOVER.
 
 Credentials
 -----------

@@ -1,10 +1,10 @@
 # Wi-Fi Installer Stage — Integrated GUI Configuration (T5 / Milestone 4)
 
-**Date:** 2026-12-17
+**Date:** 2026-12-18 (T5 rework: F1/F2)
 **Scope:** Proxmox VE 9.3-1 (`proxmox-ve_9.3-1.iso`, SHA-256 `cc4fc97b…50bd36`), kernel `7.0.14-30-pve`, graphical installer (`/usr/bin/proxinstall`) and `pve-installer.squashfs` live overlay
 **Consumes:** T4 live payload (`docs/wifi-payload-integration.md`, commit `8f199b3`) which provides `wl.ko`, `cfg80211`, regulatory DB and the live `wpa_supplicant`/`wpa_cli`/`wpa_passphrase`/`iw`/`rfkill` tools
 **Verified environment:** WSL2 Debian 13.5 (trixie), Perl 5.40, GNU patch, shellcheck
-**Status:** The Wi-Fi stage is wired into the Perl/GTK `proxinstall` workflow, injected by `iso/inject-wifi-installer.sh` (called from `iso/inject-wifi-live.sh`), and exercised by mocked backend + GUI/backend integration tests against the real Perl module and real shell backend. A full interactive X/GTK run in QEMU belongs to T9; physical Mac mini BCM4360 testing belongs to T10. Target-network persistence is T6.
+**Status:** The Wi-Fi stage is wired into the Perl/GTK `proxinstall` workflow, injected by `iso/inject-wifi-installer.sh` (called from `iso/inject-wifi-live.sh`), and exercised by mocked backend + GUI/backend integration tests against the real Perl module and real shell backend. T5 rework: live-invoked scripts avoid bash process substitution (the live initrd has no `/dev/fd`), and DHCP uses a generated `dhclient.conf` timeout compatible with ISC `dhclient` 4.4.3-P1 instead of the invalid `-timeout` flag. A full interactive X/GTK run in QEMU belongs to T9; physical Mac mini BCM4360 testing belongs to T10. Target-network persistence is T6.
 
 ## 1. What T5 adds (and what it leaves alone)
 
@@ -45,6 +45,12 @@ Runtime state under `/run/proxmox-wifi` (directory mode `0700`, files mode `0600
 - `wpa_supplicant-IFACE.conf` / `.pid` / `.log` — runtime supplicant state.
 - `scan.tsv` — latest scan result.
 - `dhclient-IFACE.pid` / `.leases` — DHCP state and DNS source.
+- `dhclient-IFACE.conf` — generated mode-0600 ISC dhclient configuration (`timeout N;`) passed with `-cf`.
+
+### Live environment constraints (T5 rework F1/F2)
+
+- **No `/dev/fd` in the live installer:** the initrd mounts devtmpfs over `/dev`, hiding the base `/dev/fd -> /proc/self/fd` symlink. Bash process substitution fails there (`/dev/fd/63: No such file or directory`), which broke `detect` in the T9 QEMU run. `wifi_detect_interfaces()` captures `iw dev` output first and feeds it with a here-string; no live-invoked T5 script uses process substitution. `test-pwe-wifi-stage.sh` guards the scripts statically and runs `detect` in a mount namespace whose `/dev` tmpfs has no `/dev/fd`.
+- **ISC dhclient timeout:** isc-dhcp-client 4.4.3-P1 (the package in the live ISO) rejects `-timeout` with `Unknown command: -timeout`. `wifi_configure_dhcp()` writes `timeout N;` to `dhclient-IFACE.conf`, runs `dhclient -1 -v -cf CONF -pf PID -lf LEASES IFACE` under `timeout --kill-after=5 $((N+5))`, releases the tracked lease, removes the stale lease file and flushes IPv4 on the interface first so retries/reconnects perform a fresh DHCPDISCOVER rather than renewing an old lease until the hard cap.
 
 ### Credential handling
 
@@ -154,7 +160,7 @@ PERL5LIB="$STUB:$WORK/installer-sqfs/usr/share/perl5:$WORK/installer-sqfs/usr/li
 
 # 5. Component and GUI/backend integration tests (mocked tools, no hardware)
 bash tests/run-component-tests.sh
-bash installer/wifi/tests/test-pwe-wifi-stage.sh   # backend + persistence export + interactive flow
+bash installer/wifi/tests/test-pwe-wifi-stage.sh   # backend, /dev/fd-absent detect, real-dhclient config check, interactive flow
 perl installer/wifi/tests/test-wifi-ui.pl          # WiFi.pm + real stage backend, stubbed GTK
 bash iso/tests/test-wifi-installer-inject.sh       # injection script fixture/idempotency/fail-closed
 shellcheck -S warning -x iso/inject-wifi-installer.sh iso/inject-wifi-live.sh \
@@ -180,15 +186,16 @@ printf 'passphrase\n' | /usr/share/proxmox-wifi/bin/pwe-wifi-stage.sh connect \
 | Check | Result |
 |---|---|
 | `iso/tests/test-wifi-installer-inject.sh` | 28 passed / 0 failed: file injection, modes/hashes, patch markers, stock steps preserved, idempotent second run, missing-root/non-installer/missing-tool/missing-wl/conflicting-file/partial-patch/unsupported-installer failures |
-| `installer/wifi/tests/test-pwe-wifi-stage.sh` | 69 passed / 0 failed: detection/no-adapter, scan/empty scan/scan failure+rfkill message, DHCP/static WPA2 connect, wrong password (exit 12, stale state cleared), retry succeeds, DHCP failure (13), gateway verification failure (14), open network, disconnect cleanup, validation exit codes, DHCP/static/open persistence export (mode 600, hashed PSK, no plaintext), interactive `run` no-adapter/Ethernet/max-retries/retry flow |
-| `installer/wifi/tests/test-wifi-ui.pl` | 11 scenarios, 120 checks, 0 failed: real `WiFi.pm` + real `pwe-wifi-stage.sh` with mocked `iw`/`wpa_*`/`dhclient`/`ip`/`ping`/`rfkill` and stubbed Gtk3/Proxmox modules. Covers detection, scan labels/status, WPA2 DHCP success + Config/RunEnv handoff, wrong password dialog diagnostics + retry without reselect, empty scan, no adapter, rfkill scan failure, Ethernet fallback restoring baseline Config/RunEnv and clearing state, static IP dialog + backend args, hidden SSID, open network with confirmation, short-passphrase validation, multiple adapters with synthetic RunEnv entry/rollback, PSK never in argv and temp file removed |
+| `installer/wifi/tests/test-pwe-wifi-stage.sh` | 82 passed / 0 failed / 0 skipped (real `dhclient` installed in WSL): detection/no-adapter, scan/empty scan/scan failure+rfkill message, DHCP/static WPA2 connect, wrong password (exit 12, stale state cleared), retry succeeds, DHCP failure (13), gateway verification failure (14), open network, disconnect cleanup, validation exit codes, DHCP/static/open persistence export (mode 600, hashed PSK, no plaintext), interactive `run` no-adapter/Ethernet/max-retries/retry flow. Rework coverage: static no-process-substitution guard; `detect` succeeds in a mount namespace with `/dev/fd` absent; strict dhclient mock rejects `-timeout` and requires `-cf` with `timeout N;`; generated `dhclient-wlan0.conf` has `timeout 2;` and mode 600; real ISC dhclient 4.4.3-P1 accepts the generated config and flags |
+| `installer/wifi/tests/test-wifi-ui.pl` | 11 scenarios, 123 checks, 0 failed: real `WiFi.pm` + real `pwe-wifi-stage.sh` with mocked `iw`/`wpa_*`/`dhclient`/`ip`/`ping`/`rfkill` and stubbed Gtk3/Proxmox modules. Covers detection, scan labels/status, WPA2 DHCP success + Config/RunEnv handoff (including generated `dhclient-wlan0.conf` with `timeout 30;` and mode 600), wrong password dialog diagnostics + retry without reselect, empty scan, no adapter, rfkill scan failure, Ethernet fallback restoring baseline Config/RunEnv and clearing state, static IP dialog + backend args, hidden SSID, open network with confirmation, short-passphrase validation, multiple adapters with synthetic RunEnv entry/rollback, PSK never in argv and temp file removed |
+| Real ISC dhclient DHCP exchange (`wifi_configure_dhcp`, WSL netns + dnsmasq) | isc-dhclient 4.4.3-P1 with generated `timeout 5;` config: lease `10.99.0.54/24`, gateway `10.99.0.1`, DNS `10.99.0.1`, rc 0; config mode 600; with no DHCP server and `--timeout 2`, returns exit 13 in 9 s (bounded by config timeout + hard cap) instead of stalling 60 s |
 | Real official `proxmox-ve_9.3-1.iso` extraction (`pve-installer.squashfs`) | `unsquashfs` tree injected via `iso/inject-wifi-live.sh` (T4 payload + T5 stage): exit 0, T4 verifier 57 passed / 0 failed; `inject-wifi-installer.sh` markers present and idempotent; patched `proxinstall`, `WiFi.pm`, `Install.pm` pass `perl -c` with live-tree Proxmox modules + Gtk3/Glib/WebKit2 compile stubs |
 | Static checks | `bash -n` all shell scripts in the component runner; `shellcheck -S warning -x` clean on the T5 ISO/stage scripts; `git diff --check` clean |
-| Full component test runner (after T5) | `bash tests/run-component-tests.sh`: `test-wifi-payload.sh` 32/0, `test-wifi-installer-inject.sh` 28/0, `test-pwe-wifi-stage.sh` 69/0, `host-net` 68/0, `guest-net` 82/0, `test-wifi-ui.pl` 11 scenarios/120 checks 0 failed |
+| Full component test runner (T5 rework) | `PWE_REQUIRE_NETNS=1 bash tests/run-component-tests.sh`: bash -n 40 scripts; `test-wifi-payload.sh` 32/0, `test-build-wifi-iso.sh` 21/0, `test-wifi-installer-inject.sh` 28/0, `test-guestnet-live.sh` 35/0, `test-hostnet-hook.sh` 75/0, `test-pwe-wifi-stage.sh` 82/0, `host-net` 193/0, `guest-net` 213/0, `guest-net sim` 28/0, `test-wifi-ui.pl` 11 scenarios/123 checks 0 failed |
 
 ### Verified gaps / limitations
 
-- **Real GTK display run not exercised in T5:** `WiFi.pm` runs against fake Gtk3 widgets in tests and compiles against real shape of the stock installer modules; actual widget rendering/event loop in the live X session is verified by T9 (QEMU BIOS/UEFI) and T10 (Mac mini). No screenshots or hardware success are claimed here.
+- **Real GTK display run not exercised in T5:** `WiFi.pm` runs against fake Gtk3 widgets in tests and compiles against real shape of the stock installer modules; actual widget rendering/event loop in the live X session is verified by T9 (QEMU BIOS/UEFI) and T10 (Mac mini). No screenshots or hardware success are claimed here. The T5 rework still needs T8 ISO repack and T9 QEMU re-run; the `/dev/fd` test and real-dhclient checks above are host-side.
 - **Target persistence:** T5 stores the selection (`/run/proxmox-wifi`) and populates stock `Config`; writing target network configuration, unbridged Wi-Fi uplink, DNS/reconnect/fallback and interface-name pinning reconciliation is T6. Stock `generate_ifupdown2_config()` still works on the Ethernet path; on the Wi-Fi path it will emit the stock `vmbr0` over `mngmt_nic` until T6 replaces/handles the Wi-Fi management layout. Do not deploy a Wi-Fi-only ISO before T6/T8.
 - **Frontend scope:** GUI only. TUI and auto-installer binaries have no Wi-Fi stage; wired/auto installs remain functional. Auto-install over Wi-Fi is not supported in T5.
 - **Addressing scope:** IPv4 DHCP or static; static IPv6 and WPA3/802.1X are not implemented. `Config` carries one DNS server (first from the list). Hidden SSIDs assume WPA2-PSK (open hidden networks use the CLI `--open`).
@@ -200,6 +207,7 @@ printf 'passphrase\n' | /usr/share/proxmox-wifi/bin/pwe-wifi-stage.sh connect \
 
 - **Normal Wi-Fi install:** boot ISO → standard steps through root password → Wireless Network Configuration → press Connect on network → enter WPA2 passphrase → wait for association/DHCP/connectivity check → status turns green → Next → stock ipconf shows the wireless interface with its live IP/gateway/DNS prefilled → review hostname/domain → Next → summary/Install.
 - **Wrong password / association failure:** red status + error dialog names the authentication failure and suggests checking the passphrase/SSID/signal; result/PSK cleared; press Connect again to retry (or Rescan for another network, Hidden Network…, Static IP…, or Use Ethernet).
+- **DHCP timeout / no lease:** association succeeded but no IPv4 answer arrives within the chosen timeout; the red error says `DHCP did not provide an IPv4 address on IF within Ns`, old lease/address are discarded, and pressing Connect again retries cleanly with a fresh DHCPDISCOVER (or configure Static IP… / Use Ethernet).
 - **No networks / radio blocked:** empty scan disables Connect; scan failure shows rfkill hint; `rfkill unblock wifi` from the debug shell or rescan; Ethernet remains available.
 - **No wireless adapter:** Wi-Fi step is not inserted at all on Ethernet-only installs; if an adapter disappears at runtime, the page shows the no-adapter status with only Use Ethernet active.
 - **Switching to Ethernet after a Wi-Fi connection:** Use Ethernet disconnects live Wi-Fi, clears saved credentials/result and restores pre-Wi-Fi Config/RunEnv values so the standard wired `ipconf`/install path is unaffected.

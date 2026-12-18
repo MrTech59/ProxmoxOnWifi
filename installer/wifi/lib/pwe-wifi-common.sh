@@ -139,14 +139,19 @@ wifi_detect_interfaces() {
     WIFI_IFACES=()
     WIFI_IFACE_INFO=()
 
-    local base name path driver mac state wireless iw_name
+    local base name path driver mac state wireless iw_name iw_names
     base=$(wifi_sys_class_net)
     local -A iw_seen=()
 
     if wifi_have "$WIFI_IW"; then
+        # The live initramfs mounts devtmpfs over /dev, so /dev/fd is absent
+        # and bash process substitution fails there. Capture the output first
+        # and feed it with a here-string instead.
+        iw_names=$("$WIFI_IW" dev 2>/dev/null | awk '$1 == "Interface" { print $2 }' || true)
         while IFS= read -r iw_name; do
+            [[ -n "$iw_name" ]] || continue
             iw_seen[$iw_name]=1
-        done < <("$WIFI_IW" dev 2>/dev/null | awk '$1 == "Interface" { print $2 }')
+        done <<<"$iw_names"
     fi
 
     for path in "$base"/*; do
