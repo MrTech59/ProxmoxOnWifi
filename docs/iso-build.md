@@ -251,15 +251,15 @@ diff -u /var/tmp/pwe-t8-build/out1/proxmox-ve_9.3-1-pwe1-amd64.iso.manifest.json
 
 Recorded T8 rework evidence (WSL2 Debian 13.5, native ext4 workspace, verified official ISO `cc4fc97b…50bd36`; see `C:\Users\Connor\AppData\Local\Temp\helix-teamwork\0bc06ea9-7c6d-4ad2-bf74-d3a43b7f0d0c\t8-rework-artifacts`):
 
-- Two consecutive clean-tree rebuilds produced **bit-identical ISO files**:
-  - ISO SHA-256: `7ff7d876ee0240f4fcdff07f5fa5c5dd159126ba59d25374e554cb944149b287`
+- Two consecutive clean-tree rebuilds produced **bit-identical ISO files** (independent workspaces/outputs, same committed tree, verified official ISO `cc4fc97b…50bd36`):
+  - ISO SHA-256: `39570a8561f611c842eff14298b04aa9a5eb8cb548737f70247bcf2fd0d5d71b`
   - ISO size: `1815162880` bytes (886,310 × 2048-byte blocks)
   - `/pve-installer.squashfs` SHA-256: `8243a67fc29226d2070f028e51d3c1acda05edd7e4b4cb0bce0bebc45fa7da30` (689,561,600 bytes)
-  - `cmp` returned 0 and the build manifests were identical.
+  - `cmp` returned 0; the two clean-tree build manifests were identical.
 - The pre-rework T8 ISO (`b2bd8d62…a4244`, squashfs `87eb98aa…21e3`) was the T9 test subject; this rework rebuilds from the committed T5/T6/T7 rework sources plus the T8 live DHCP fix and has a new checksum.
-- During verification, `--allow-dirty` was used for an intermediate trial build; the final clean checks use the committed tree (`source.git_dirty: false`). The ISO content is independent of the dirty flag; the manifest records the clean source state. See the T8 rework handoff/artifacts for the final clean-build logs and checksums.
+- During verification, `--allow-dirty` was used only for an intermediate trial build; the final clean checks use the committed tree (`source.git_dirty: false`). The ISO content is independent of the dirty flag; the manifest records the clean source state. See the T8 rework handoff/artifacts for the final clean-build logs and checksums.
 
-**Environment note:** in this WSL session, loop-mounted ext4 images over `/mnt/g` drvfs and tmpfs workspaces showed transient I/O corruption under heavy read/write; builds were therefore performed on a native ext4 workspace inside WSL. Intermittent page-cache/file corruption was also observed during verification on the running WSL VM (different file hashes on repeated extraction); `wsl --shutdown` cleared it before the final clean builds. The work-filesystem preflight rejects drvfs, and the full repacked-squashfs content verification plus output checksum verification ensure corrupted builds fail closed rather than publishing — rerun after a failed content check rather than bypassing it.
+**Environment note:** this WSL host exhibited heavy transient corruption during the T8 rework (official ISO copies and build artifacts drifted between reads, individual zstd/squashfs outputs were corrupted, and the Debian-PWE VHDX was moved to `L:\wslDebian-PWE` after Windows `C:` filled). Builds therefore use a freshly verified official ISO on a native ext4 workspace, `iso/build-wifi-iso.sh`'s full content/repack validation, and a retry with fresh work directories when verification fails. A rebuild whose output ISO checksum differed from the bit-identical reference was rejected and never published (it carried a corrupted non-protected `/proxmox/packages/librrd8t64_1.7.2-4.2+pve5_amd64.deb`, caught by comparing against the reference/official ISO). Do not bypass content verification or publish an ISO whose SHA-256 does not match the recorded values; always run `sha256sum -c SHA256SUMS` before use.
 
 ---
 
@@ -314,7 +314,7 @@ bash iso/tests/test-unconfigured-dhcp.sh
 
 ## 9. Handoff and open items
 
-- **T9 (tester):** re-run QEMU BIOS/UEFI boot, installer flow and installed-system checks on the rework ISO (`7ff7d876…b287`): confirm F1/F2/F3/F4 fixes and that F5 is resolved (with hwsim loaded and no Ethernet DHCP, `unconfigured.sh` must skip wireless interfaces, reach the installer GUI, and `dhclient -v` must not abort on `hwsim0` or stall on `wlan0`; a bounded 30 s wait applies if only an unplugged Ethernet NIC is present). T8 validated the boot configuration structurally and by hash-preserving all signed boot files; it did not execute a QEMU boot.
+- **T9 (tester):** re-run QEMU BIOS/UEFI boot, installer flow and installed-system checks on the rework ISO (`39570a85…d71b`): confirm F1/F2/F3/F4 fixes and that F5 is resolved (with hwsim loaded and no Ethernet DHCP, `unconfigured.sh` must skip wireless interfaces, reach the installer GUI, and `dhclient -v` must not abort on `hwsim0` or stall on `wlan0`; a bounded 30 s wait applies if only an unplugged Ethernet NIC is present). T8 validated the boot configuration structurally and by hash-preserving all signed boot files; it did not execute a QEMU boot.
 - **T10 (tester/hardware):** boot on Macmini7,1, verify BCM4360 `wl` load, scan/WPA2, persistent Wi-Fi, web UI, guest NAT/DHCP, and confirm the live pre-GUI DHCP fix reaches the installer GUI on Wi-Fi-only hardware. Secure Boot lockdown rejects unsigned `wl.ko`; disable Secure Boot or sign/MOK-enroll the module (T3/T4 caveat).
 - **Live-boot DHCP modification:** the only stock live script modified by T8 is `/usr/sbin/unconfigured.sh`. `setup_live_wired_links()` selects ARPHRD_ETHER interfaces without `wireless`/`phy80211`, explicit `proxmox-vlan=` links remain unchanged, `dhclient -v` runs under `timeout 30`, and failure/timeout logs and continues. Stock SHA-256 is pinned in `iso/inject-live-dhcp.sh`; unexpected or partially patched content fails closed.
 - **Licensing (reviewer):** ISO contains proprietary Broadcom code. Do not publish the ISO or `wl.ko`/`.deb` without explicit user/legal approval. Build outputs are gitignored and must not be committed.
