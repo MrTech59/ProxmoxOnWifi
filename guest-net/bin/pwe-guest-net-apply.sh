@@ -230,11 +230,22 @@ fi
 
 # Fail closed: never provision guests while a Wi-Fi client NIC is bridged.
 bridge_ports_over_wifi() {
-    local file ports port
+    local file ports ports_lines port
     local -a port_list=()
     for file in "$IFACES_FILE" "$DROPIN_DIR"/*; do
         [[ -f "$file" ]] || continue
         [[ "$file" == "$DROPIN" ]] && continue
+        # Capture awk output before looping. This script runs from the live
+        # installer target hook, where the initrd mounts devtmpfs over /dev and
+        # hides /dev/fd; bash process substitution fails there because it needs
+        # /dev/fd. A here-string works in both the live environment and the
+        # installed system (T9 F1).
+        ports_lines=$(awk '
+            /^[[:space:]]*bridge-ports[[:space:]]+/ {
+                sub(/^[[:space:]]*bridge-ports[[:space:]]+/, "")
+                print
+            }
+        ' "$file")
         while IFS= read -r ports; do
             port_list=()
             read -r -a port_list <<<"$ports"
@@ -250,12 +261,7 @@ bridge_ports_over_wifi() {
                     return 0
                 fi
             done
-        done < <(awk '
-            /^[[:space:]]*bridge-ports[[:space:]]+/ {
-                sub(/^[[:space:]]*bridge-ports[[:space:]]+/, "")
-                print
-            }
-        ' "$file")
+        done <<<"$ports_lines"
     done
     return 1
 }

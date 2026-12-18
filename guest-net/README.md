@@ -45,9 +45,14 @@ isolation and single-IP-per-station limits.
 | `templates/proxmox-wifi-guestdhcp.service` | same | `/etc/systemd/system/` (+ wants symlink, `--dhcp`) | Dedicated dnsmasq DHCP instance, condition-skipped when `/usr/sbin/dnsmasq` is absent |
 | `templates/dnsmasq-pve-wifi-guests.conf.tpl` | same | `/etc/pve-wifi/dnsmasq-guests.conf` (`--dhcp`) | DHCP-only dnsmasq config bound to the guest bridge (`port=0`) |
 | `README.md` | `/usr/share/proxmox-wifi/guest-net/README.md` | `/usr/local/lib/proxmox-wifi/README-guest-net.md` | Target-side operator reference |
-| `tests/test-pwe-guest-net.sh` | — | — | Mocked apply/runtime/validation/conflict/iptables/teardown tests (213 checks) |
+| `tests/test-pwe-guest-net.sh` | — | — | Mocked apply/runtime/validation/conflict/iptables/teardown tests plus `/dev/fd`-absent live-environment regressions (227 checks) |
 | `tests/test-guest-net-sim.sh` | — | — | Real Linux network-namespace simulated-uplink data-path test (28 checks; runs as root when netns/nft/dnsmasq/curl/python3 exist, otherwise SKIP) |
 | `tests/lib/netns_{probe,servers}.py` | — | — | Stdlib helpers for the simulated-uplink test (DHCP/DNS probes, HTTP/DNS servers) |
+
+The provisioning script and runtime library avoid bash process substitution so
+they work in the live installer environment, where the initrd mounts devtmpfs
+over `/dev` and hides `/dev/fd` (T9 F1). Bridge-port scanning captures `awk`
+output and iterates it with a here-string instead.
 
 ## What gets provisioned into the target
 

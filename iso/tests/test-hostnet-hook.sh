@@ -380,6 +380,79 @@ check "--guestnet-no-dhcp writes guest.env dhcp=0" "grep -qx 'PWE_GUEST_DHCP=0' 
 check "--guestnet-no-dhcp omits dnsmasq config/unit" "[[ ! -e '$TARGET/etc/pve-wifi/dnsmasq-guests.conf' && ! -e '$TARGET/etc/systemd/system/proxmox-wifi-guestdhcp.service' ]]"
 check "--guestnet-no-dhcp still installs guest NAT unit" "[[ -f '$TARGET/etc/systemd/system/proxmox-wifi-guestnat.service' ]]"
 
+# B6: live target hook without /dev/fd (T9 F1 regression). The live initrd
+# mounts devtmpfs over /dev, hiding /dev/fd; the payload hook runs host-net
+# apply and guest-net apply there. Neither may rely on bash process
+# substitution.
+init_b2
+cat >"$STATE/result.env" <<'EOF'
+status=connected
+interface=wlxAABBCCDDEEFF
+ssid=TestNet
+method=static
+ip=192.168.1.20
+prefix=24
+gateway=192.168.1.1
+dns=1.1.1.1,8.8.8.8
+EOF
+printf 'sup3r-secret-passphrase\n' >"$STATE/psk"
+chmod 600 "$STATE/result.env" "$STATE/psk"
+
+cat >"$TMP/run-without-dev-fd.sh" <<'EOF'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+if ! mount -t tmpfs tmpfs /dev 2>/dev/null; then
+    printf 'cannot mount tmpfs over /dev in namespace\n' >&2
+    exit 125
+fi
+: >/dev/null
+chmod 666 /dev/null
+if [[ -e /dev/fd ]]; then
+    printf 'dev-fd-present\n' >&2
+    exit 90
+fi
+printf 'dev-fd-absent\n' >&2
+exec "$@"
+EOF
+chmod +x "$TMP/run-without-dev-fd.sh"
+
+UNSHARE_MODE=''
+if command -v unshare >/dev/null 2>&1 && unshare -rm true 2>/dev/null; then
+    UNSHARE_MODE=user
+elif [[ "$(id -u)" -eq 0 ]] && unshare -m true 2>/dev/null; then
+    UNSHARE_MODE=mount
+fi
+if [[ -n "$UNSHARE_MODE" ]]; then
+    # shellcheck disable=SC2034 # consumed by eval-based check()
+    FD_OUT=''
+    FD_RC=125
+    if [[ "$UNSHARE_MODE" == user ]]; then
+        # shellcheck disable=SC2034 # consumed by eval-based check()
+        FD_OUT=$(unshare -rm env PATH="$STUB:$WPA_BIN:$PATH" PWE_HN_STATE_DIR="$STATE" \
+            PWE_HN_SYS_CLASS_NET="$SYS" bash "$TMP/run-without-dev-fd.sh" \
+            bash "$PAYLOAD_APPLY" --target-root "$TARGET" --payload-dir "$PAYLOAD" \
+            --allow-missing-packages --hostnet-hook "$HOSTNET_HOOK" \
+            --guestnet-hook "$GUESTNET_HOOK" --wifi-state-dir "$STATE" 2>&1)
+        FD_RC=$?
+    else
+        # shellcheck disable=SC2034 # consumed by eval-based check()
+        FD_OUT=$(unshare -m env PATH="$STUB:$WPA_BIN:$PATH" PWE_HN_STATE_DIR="$STATE" \
+            PWE_HN_SYS_CLASS_NET="$SYS" bash "$TMP/run-without-dev-fd.sh" \
+            bash "$PAYLOAD_APPLY" --target-root "$TARGET" --payload-dir "$PAYLOAD" \
+            --allow-missing-packages --hostnet-hook "$HOSTNET_HOOK" \
+            --guestnet-hook "$GUESTNET_HOOK" --wifi-state-dir "$STATE" 2>&1)
+        FD_RC=$?
+    fi
+    check "F1: namespace observes /dev/fd absent (live initrd layout)" '[[ "$FD_OUT" == *dev-fd-absent* ]]'
+    check "F1: target hook exits 0 without /dev/fd" "[[ $FD_RC -eq 0 ]]"
+    check "F1: hook without /dev/fd installs host Wi-Fi drop-in" "[[ -f '$TARGET/etc/network/interfaces.d/zz-proxmox-wifi' && \$(stat -c %a '$TARGET/etc/network/interfaces.d/zz-proxmox-wifi') == 600 ]] && grep -q 'wpa-ssid \"TestNet\"' '$TARGET/etc/network/interfaces.d/zz-proxmox-wifi'"
+    check "F1: hook without /dev/fd installs guest bridge and guest.env" "[[ -f '$TARGET/etc/network/interfaces.d/zz-proxmox-wifi-guests' ]] && grep -qx '	bridge-ports none' '$TARGET/etc/network/interfaces.d/zz-proxmox-wifi-guests' && grep -qx 'PWE_GUEST_BRIDGE=vmbr100' '$TARGET/etc/pve-wifi/guest.env' && grep -qx 'PWE_GUEST_DHCP=1' '$TARGET/etc/pve-wifi/guest.env'"
+    check "F1: hook without /dev/fd installs guest DHCP config/unit" "[[ -f '$TARGET/etc/pve-wifi/dnsmasq-guests.conf' && -f '$TARGET/etc/systemd/system/proxmox-wifi-guestdhcp.service' ]]"
+    check "F1: hook without /dev/fd installs guest NAT unit and runtime" "[[ -x '$TARGET/usr/local/lib/proxmox-wifi/bin/pwe-guestnat-apply.sh' && -f '$TARGET/etc/systemd/system/proxmox-wifi-guestnat.service' ]]"
+else
+    echo "skip - target hook with /dev/fd absent (mount namespace unavailable)"
+fi
+
 echo
 echo "passed: $PASS"
 echo "failed: $FAIL"
