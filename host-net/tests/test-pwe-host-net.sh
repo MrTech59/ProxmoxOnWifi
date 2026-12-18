@@ -7,9 +7,11 @@ cd "$(dirname "$0")/.." || exit 1
 ROOT=$(pwd)
 PASS=0
 FAIL=0
+SKIP=0
 
 ok()   { PASS=$((PASS+1)); printf 'ok   %s\n' "$1"; }
 bad()  { FAIL=$((FAIL+1)); printf 'FAIL %s\n' "$1"; }
+skip() { SKIP=$((SKIP+1)); printf 'skip %s\n' "$1"; }
 check(){ if eval "$2"; then ok "$1"; else bad "$1"; fi; }
 
 TMP=$(mktemp -d)
@@ -256,6 +258,7 @@ DROPIN="$TARGET/etc/network/interfaces.d/zz-proxmox-wifi"
 IFACES="$TARGET/etc/network/interfaces"
 LINK="$TARGET/etc/systemd/network/10-proxmox-wifi.link"
 HOSTENV="$TARGET/etc/pve-wifi/host.env"
+STOCK_LINK="$TARGET/usr/local/lib/systemd/network/50-pmx-nic0.link"
 
 # ---------- syntax -----------------------------------------------------------
 for f in bin/*.sh lib/pwe-hostnet-common.sh templates/dhclient-exit-proxmox-wifi.sh; do
@@ -265,6 +268,15 @@ perl -c lib/pwe-hostnet-interfaces.pl >/dev/null 2>&1 && ok "perl -c interfaces 
 sh -n templates/dhclient-exit-proxmox-wifi.sh 2>/dev/null && ok "POSIX sh -n dhclient hook" || bad "POSIX sh -n dhclient hook"
 bash -n ../iso/inject-hostnet-live.sh 2>/dev/null && ok "bash -n inject-hostnet-live.sh" || bad "bash -n inject-hostnet-live.sh"
 bash -n ../iso/payload/pwe-wifi-payload-apply.sh 2>/dev/null && ok "bash -n payload apply hook" || bad "bash -n payload apply hook"
+
+# F1 regression: live initrd devtmpfs hides /dev/fd; host-net scripts invoked
+# by the target hook/recovery must not use bash process substitution.
+for f in bin/pwe-host-net-apply.sh bin/pwe-host-net-recover.sh bin/pwe-host-net-firstboot.sh \
+    bin/pwe-host-net-repair.sh lib/pwe-hostnet-common.sh; do
+    # shellcheck disable=SC2034 # consumed by eval-based check()
+    ps_hits=$(grep -nE '<\(|>\(' "$f" || true)
+    check "no bash process substitution in $f" '[[ -z "$ps_hits" ]]'
+done
 
 # ---------- test 1: uplink DHCP (Ethernet management preserved) ------------
 init_sys; reset_target; ifaces_eth_mgmt; write_resolv
@@ -297,7 +309,8 @@ check "loopback preserved" "grep -qx 'iface lo inet loopback' '$IFACES'"
 check ".link written" "[[ -f '$LINK' ]]"
 check ".link mode 644" "[[ \$(stat -c %a '$LINK') == 644 ]]"
 check ".link MAC" "grep -qx 'MACAddress=$MAC' '$LINK'"
-check ".link Type=ether" "grep -qx 'Type=ether' '$LINK'"
+check ".link Type=wlan (matches wireless DEVTYPE=wlan)" "grep -qx 'Type=wlan' '$LINK'"
+check ".link has no Type=ether" "! grep -q 'Type=ether' '$LINK'"
 check ".link Name=wlan0" "grep -qx 'Name=$CANON' '$LINK'"
 check "host.env exists mode 644" "[[ -f '$HOSTENV' && \$(stat -c %a '$HOSTENV') == 644 ]]"
 check "host.env role=uplink" "grep -qx 'PWE_WIFI_ROLE=uplink' '$HOSTENV'"
@@ -401,8 +414,11 @@ check "open has no wpa-psk" "! grep -q 'wpa-psk' '$DROPIN'"
 check "open host.env OPEN=1" "grep -qx 'PWE_WIFI_OPEN=1' '$HOSTENV'"
 
 # ---------- test 6: stock PVE pin adoption (interface reconciliation) -------
+# F3: stock Proxmox 50-pmx-*.link pins ship with Type=ether (PVE writes that
+# for every NIC) but wireless netdevs have DEVTYPE=wlan, so udev never applies
+# an ether pin. Adopt the stock Name and correct only the Type= line.
 init_sys; reset_target; ifaces_wifi_mgmt_pinned; write_resolv
-PIN_SHA=$(sha256sum "$TARGET/usr/local/lib/systemd/network/50-pmx-nic0.link" | cut -d' ' -f1)
+PIN_MODE_BEFORE=$(stat -c %a "$STOCK_LINK")
 write_result static 192.168.1.20 24 192.168.1.1 192.168.1.1
 write_psk
 run_apply >/dev/null 2>"$TMP/t6.log" && ok "apply stock-pinned mgmt exits 0" || { bad "apply stock-pinned mgmt exits 0"; cat "$TMP/t6.log"; }
@@ -410,13 +426,45 @@ check "pinned: dropin uses nic0" "grep -qx 'auto nic0' '$DROPIN' && grep -qx 'if
 check "pinned: host.env iface=nic0" "grep -qx 'PWE_WIFI_IFACE=nic0' '$HOSTENV'"
 check "pinned: host.env pinned-by=proxmox" "grep -qx 'PWE_WIFI_PINNED_BY=proxmox' '$HOSTENV'"
 check "pinned: no conflicting 10-proxmox-wifi.link" "[[ ! -e '$LINK' ]]"
-check "pinned: stock 50-pmx-nic0.link untouched" "[[ \$(sha256sum '$TARGET/usr/local/lib/systemd/network/50-pmx-nic0.link' | cut -d' ' -f1) == '$PIN_SHA' ]]"
+check "F3: stock pin Type=ether corrected to Type=wlan" "grep -qx 'Type=wlan' '$STOCK_LINK' && ! grep -q 'Type=ether' '$STOCK_LINK'"
+check "F3: stock pin has exactly one Type= line" "[[ \$(grep -c '^Type=' '$STOCK_LINK') -eq 1 ]]"
+check "F3: stock pin MAC/comment/Name preserved" "grep -qx '# setup by the Proxmox installer.' '$STOCK_LINK' && grep -qx 'MACAddress=$MAC' '$STOCK_LINK' && grep -qx 'Name=nic0' '$STOCK_LINK'"
+check "F3: stock pin mode preserved" "[[ \$(stat -c %a '$STOCK_LINK') == '$PIN_MODE_BEFORE' ]]"
 check "pinned: invalid vmbr0/nic0 stanzas removed" "! grep -q 'vmbr0\|nic0' '$IFACES'"
 check "pinned: eth0 preserved" "grep -qx 'iface eth0 inet manual' '$IFACES'"
+# shellcheck disable=SC2034 # consumed by eval-based check()
+SNAP_PIN_APPLY1=$(snapshot_tree "$TARGET")
+run_apply >/dev/null 2>&1
+# shellcheck disable=SC2034
+SNAP_PIN_APPLY2=$(snapshot_tree "$TARGET")
+check "pinned: re-apply byte-identical (incl corrected pin)" "[[ \"\$SNAP_PIN_APPLY1\" == \"\$SNAP_PIN_APPLY2\" ]]"
+check "pinned: re-apply keeps a single corrected Type=wlan" "[[ \$(grep -c '^Type=wlan$' '$STOCK_LINK') -eq 1 ]]"
 # conflicting --canon-name must fail closed
 SNAP=$(snapshot_tree "$TARGET")
 run_apply --canon-name wlan9 >/dev/null 2>&1 && bad "conflicting --canon-name rejected" || ok "conflicting --canon-name rejected"
 check "conflicting --canon-name leaves target unchanged" "[[ \"\$(snapshot_tree '$TARGET')\" == \"$SNAP\" ]]"
+
+# F3: stock pin already Type=wlan is adopted untouched.
+init_sys; reset_target; ifaces_wifi_mgmt_pinned; write_resolv
+sed -i 's/^Type=ether$/Type=wlan/' "$STOCK_LINK"
+PIN_SHA=$(sha256sum "$STOCK_LINK" | cut -d' ' -f1)
+write_result static 192.168.1.20 24 192.168.1.1 192.168.1.1
+write_psk
+run_apply >/dev/null 2>"$TMP/t6-wlan.log" && ok "apply stock-pinned (Type=wlan) exits 0" || { bad "apply stock-pinned (Type=wlan) exits 0"; cat "$TMP/t6-wlan.log"; }
+check "pinned-wlan: host.env iface=nic0" "grep -qx 'PWE_WIFI_IFACE=nic0' '$HOSTENV'"
+check "pinned-wlan: host.env pinned-by=proxmox" "grep -qx 'PWE_WIFI_PINNED_BY=proxmox' '$HOSTENV'"
+check "F3: stock pin already Type=wlan left byte-identical" "[[ \$(sha256sum '$STOCK_LINK' | cut -d' ' -f1) == '$PIN_SHA' ]]"
+check "pinned-wlan: no conflicting 10-proxmox-wifi.link" "[[ ! -e '$LINK' ]]"
+
+# F3: stock pin without Type= matches any DEVTYPE (including wlan) -> untouched.
+init_sys; reset_target; ifaces_wifi_mgmt_pinned; write_resolv
+sed -i '/^Type=ether$/d' "$STOCK_LINK"
+PIN_SHA=$(sha256sum "$STOCK_LINK" | cut -d' ' -f1)
+write_result static 192.168.1.20 24 192.168.1.1 192.168.1.1
+write_psk
+run_apply >/dev/null 2>"$TMP/t6-notype.log" && ok "apply stock-pinned (no Type=) exits 0" || { bad "apply stock-pinned (no Type=) exits 0"; cat "$TMP/t6-notype.log"; }
+check "pinned-notype: host.env iface=nic0" "grep -qx 'PWE_WIFI_IFACE=nic0' '$HOSTENV'"
+check "F3: stock pin without Type= left byte-identical" "[[ \$(sha256sum '$STOCK_LINK' | cut -d' ' -f1) == '$PIN_SHA' ]]"
 
 # ---------- test 7: idempotency and re-apply --------------------------------
 init_sys; reset_target; ifaces_wifi_mgmt; write_resolv
@@ -445,6 +493,104 @@ check "uplink re-apply byte-identical tree" "[[ \"\$SNAP1\" == \"\$SNAP2\" ]]"
 check "uplink re-apply keeps wlan0" "grep -qx 'PWE_WIFI_IFACE=wlan0' '$HOSTENV'"
 check "uplink re-apply single source line" "[[ \$(grep -c '^source /etc/network/interfaces.d/\\*$' '$IFACES') -eq 1 ]]"
 
+# ---------- test 7b: live env without /dev/fd (F1 regression) ---------------
+# The live initrd mounts devtmpfs over /dev, hiding /dev/fd; the target hook
+# runs pwe-host-net-apply.sh there. Re-run apply in a mount namespace with
+# /dev/fd absent to prove the library never relies on bash process substitution.
+FD_STATE=$TMP/fd-state
+FD_SYS=$TMP/fd-sys
+FD_TARGET=$TMP/fd-target
+rm -rf "$FD_STATE" "$FD_SYS" "$FD_TARGET"
+mkdir -p "$FD_STATE" "$FD_TARGET/etc/network" "$FD_TARGET/etc/systemd/network" \
+    "$FD_TARGET/etc/systemd/system" "$FD_TARGET/var/lib/dpkg" "$FD_TARGET/usr/local/lib" \
+    "$FD_SYS/wlxAABBCCDDEEFF"
+echo "$MAC" >"$FD_SYS/wlxAABBCCDDEEFF/address"
+echo up >"$FD_SYS/wlxAABBCCDDEEFF/operstate"
+cat >"$FD_TARGET/var/lib/dpkg/status" <<'EOF'
+Package: wpasupplicant
+Status: install ok installed
+Version: 2:2.10-24+deb13u2
+
+EOF
+cat >"$FD_TARGET/etc/network/interfaces" <<'EOF'
+# network interface settings; autogenerated
+auto lo
+iface lo inet loopback
+
+iface wlxAABBCCDDEEFF inet manual
+
+auto vmbr0
+iface vmbr0 inet static
+	address 192.168.1.20/24
+	gateway 192.168.1.1
+	bridge-ports wlxAABBCCDDEEFF
+	bridge-stp off
+	bridge-fd 0
+
+iface eth0 inet manual
+
+source /etc/network/interfaces.d/*
+EOF
+printf 'search example.com\nnameserver 192.168.1.1\n' >"$FD_TARGET/etc/resolv.conf"
+{
+    printf 'status=connected\ninterface=%q\nssid=%q\nmethod=static\nip=192.168.1.20\nprefix=24\ngateway=192.168.1.1\ndns=1.1.1.1,8.8.8.8\n' \
+        "$IFACE_KERNEL" "$SSID"
+} >"$FD_STATE/result.env"
+printf '%s\n' "$PSK" >"$FD_STATE/psk"
+chmod 600 "$FD_STATE/result.env" "$FD_STATE/psk"
+
+cat >"$TMP/run-without-dev-fd.sh" <<'EOF'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+if ! mount -t tmpfs tmpfs /dev 2>/dev/null; then
+    printf 'cannot mount tmpfs over /dev in namespace\n' >&2
+    exit 125
+fi
+: >/dev/null
+chmod 666 /dev/null
+if [[ -e /dev/fd ]]; then
+    printf 'dev-fd-present\n' >&2
+    exit 90
+fi
+printf 'dev-fd-absent\n' >&2
+exec "$@"
+EOF
+chmod +x "$TMP/run-without-dev-fd.sh"
+
+UNSHARE_MODE=''
+if command -v unshare >/dev/null 2>&1 && unshare -rm true 2>/dev/null; then
+    UNSHARE_MODE=user
+elif [[ "$(id -u)" -eq 0 ]] && unshare -m true 2>/dev/null; then
+    UNSHARE_MODE=mount
+fi
+if [[ -n "$UNSHARE_MODE" ]]; then
+    # shellcheck disable=SC2034 # consumed by eval-based check()
+    FD_OUT=''
+    FD_RC=125
+    if [[ "$UNSHARE_MODE" == user ]]; then
+        FD_OUT=$(unshare -rm env PWE_HN_STATE_DIR="$FD_STATE" PWE_HN_SYS_CLASS_NET="$FD_SYS" \
+            PWE_HN_TARGET_ROOT="$FD_TARGET" PWE_HN_WPA_PASSPHRASE="$WPA_BIN/wpa_passphrase" \
+            PATH="$WPA_BIN:$PATH" bash "$TMP/run-without-dev-fd.sh" \
+            bash "$ROOT/bin/pwe-host-net-apply.sh" --target-root "$FD_TARGET" 2>&1)
+        FD_RC=$?
+    else
+        # shellcheck disable=SC2034 # consumed by eval-based check()
+        FD_OUT=$(unshare -m env PWE_HN_STATE_DIR="$FD_STATE" PWE_HN_SYS_CLASS_NET="$FD_SYS" \
+            PWE_HN_TARGET_ROOT="$FD_TARGET" PWE_HN_WPA_PASSPHRASE="$WPA_BIN/wpa_passphrase" \
+            PATH="$WPA_BIN:$PATH" bash "$TMP/run-without-dev-fd.sh" \
+            bash "$ROOT/bin/pwe-host-net-apply.sh" --target-root "$FD_TARGET" 2>&1)
+        FD_RC=$?
+    fi
+    check "F1: namespace observes /dev/fd absent (live initrd layout)" '[[ "$FD_OUT" == *dev-fd-absent* ]]'
+    check "F1: host-net apply exits 0 without /dev/fd" "[[ $FD_RC -eq 0 ]]"
+    check "F1: apply without /dev/fd writes Wi-Fi dropin" "[[ -f '$FD_TARGET/etc/network/interfaces.d/zz-proxmox-wifi' ]] && grep -qx 'iface wlan0 inet static' '$FD_TARGET/etc/network/interfaces.d/zz-proxmox-wifi'"
+    check "F1: apply without /dev/fd writes host.env" "grep -qx 'PWE_WIFI_IFACE=wlan0' '$FD_TARGET/etc/pve-wifi/host.env'"
+    check "F1: apply without /dev/fd writes DNS resolv.conf" "grep -qx 'nameserver 1.1.1.1' '$FD_TARGET/etc/resolv.conf' && grep -qx 'nameserver 8.8.8.8' '$FD_TARGET/etc/resolv.conf'"
+    check "F1: apply without /dev/fd writes Type=wlan link" "grep -qx 'Type=wlan' '$FD_TARGET/etc/systemd/network/10-proxmox-wifi.link'"
+else
+    skip "host-net apply with /dev/fd absent (mount namespace unavailable)"
+fi
+
 # ---------- test 8: fail-closed validation (target untouched) ---------------
 expect_fail_unchanged() { # <label> <cmd...>
     local label=$1
@@ -460,6 +606,14 @@ expect_fail_unchanged() { # <label> <cmd...>
         bad "$label (rc=$rc, changed=$([[ "$before" == "$after" ]] && echo no || echo yes))"
     fi
 }
+
+# F3: stock pin whose Match Type cannot match a wireless device fails closed.
+init_sys; reset_target; ifaces_wifi_mgmt_pinned; write_resolv
+sed -i 's/^Type=ether$/Type=foo/' "$STOCK_LINK"
+write_result static 192.168.1.20 24 192.168.1.1 192.168.1.1
+write_psk
+expect_fail_unchanged "stock pin with non-wireless Type=foo fails closed" run_apply
+check "stock pin Type=foo left untouched" "grep -qx 'Type=foo' '$STOCK_LINK'"
 
 init_sys; reset_target; ifaces_eth_mgmt; write_resolv
 write_result dhcp 192.168.50.23 24 192.168.50.1 ''
@@ -565,6 +719,9 @@ printf '%s\n' "$*" >>"$PWE_TEST_IFUP_LOG"
 count=0
 [[ -f "$PWE_TEST_IFUP_COUNT" ]] && count=$(cat "$PWE_TEST_IFUP_COUNT")
 echo $((count + 1)) >"$PWE_TEST_IFUP_COUNT"
+if [[ -n "${PWE_TEST_WPA_FILE:-}" && -n "${PWE_TEST_WPA_ON_IFUP:-}" ]]; then
+    printf 'wpa_state=%s\n' "$PWE_TEST_WPA_ON_IFUP" >"$PWE_TEST_WPA_FILE"
+fi
 if [[ "${PWE_TEST_IFUP_FAIL:-0}" == 1 ]]; then
     exit 1
 fi
@@ -611,11 +768,56 @@ cat >"$MOCK_BIN/rfkill" <<'EOF'
 printf '%s\n' "$*" >>"$PWE_TEST_RFKILL_LOG"
 exit 0
 EOF
+cat >"$MOCK_BIN/wpa_cli" <<'EOF'
+#!/usr/bin/env bash
+if [[ -n "${PWE_TEST_WPA_FILE:-}" && -f "$PWE_TEST_WPA_FILE" ]]; then
+    cat "$PWE_TEST_WPA_FILE"
+    grep -q '^wpa_state=COMPLETED$' "$PWE_TEST_WPA_FILE"
+    exit $?
+fi
+printf 'wpa_state=%s\n' "${PWE_TEST_WPA_STATE:-COMPLETED}"
+[[ "${PWE_TEST_WPA_STATE:-COMPLETED}" == COMPLETED ]]
+EOF
+cat >"$MOCK_BIN/fake-sleep" <<'EOF'
+#!/usr/bin/env bash
+if [[ -n "${PWE_TEST_SLEEP_LOG:-}" ]]; then
+    printf '%s\n' "$*" >>"$PWE_TEST_SLEEP_LOG"
+fi
+if [[ -n "${PWE_TEST_WPA_AFTER_SLEEPS:-}" && -n "${PWE_TEST_WPA_FILE:-}" ]]; then
+    count=0
+    [[ -n "${PWE_TEST_SLEEP_COUNT:-}" && -f "$PWE_TEST_SLEEP_COUNT" ]] && count=$(cat "$PWE_TEST_SLEEP_COUNT")
+    count=$((count + 1))
+    [[ -n "${PWE_TEST_SLEEP_COUNT:-}" ]] && echo "$count" >"$PWE_TEST_SLEEP_COUNT"
+    if ((count >= PWE_TEST_WPA_AFTER_SLEEPS)); then
+        printf 'wpa_state=COMPLETED\n' >"$PWE_TEST_WPA_FILE"
+    fi
+fi
+exit 0
+EOF
+cat >"$MOCK_BIN/fake-ping" <<'EOF'
+#!/usr/bin/env bash
+count=0
+[[ -n "${PWE_TEST_PING_COUNT:-}" && -f "$PWE_TEST_PING_COUNT" ]] && count=$(cat "$PWE_TEST_PING_COUNT")
+count=$((count + 1))
+[[ -n "${PWE_TEST_PING_COUNT:-}" ]] && echo "$count" >"$PWE_TEST_PING_COUNT"
+if [[ -n "${PWE_TEST_PING_SUCCEED_AFTER:-}" && "$count" -lt "${PWE_TEST_PING_SUCCEED_AFTER}" ]]; then
+    echo "ping: sendmsg: Network is unreachable" >&2
+    exit 1
+fi
+exit 0
+EOF
+cat >"$MOCK_BIN/fake-timeout" <<'EOF'
+#!/usr/bin/env bash
+shift
+exec "$@"
+EOF
 cat >"$MOCK_BIN/ip" <<'EOF'
 #!/usr/bin/env bash
 exec "$PWE_TEST_RUNTIME_IP" "$@"
 EOF
-chmod +x "$MOCK_BIN/ifup" "$MOCK_BIN/ifdown" "$MOCK_BIN/runtime-ip" "$MOCK_BIN/modprobe" "$MOCK_BIN/rfkill" "$MOCK_BIN/ip"
+chmod +x "$MOCK_BIN/ifup" "$MOCK_BIN/ifdown" "$MOCK_BIN/runtime-ip" "$MOCK_BIN/modprobe" \
+    "$MOCK_BIN/rfkill" "$MOCK_BIN/wpa_cli" "$MOCK_BIN/fake-sleep" "$MOCK_BIN/fake-ping" \
+    "$MOCK_BIN/fake-timeout" "$MOCK_BIN/ip"
 
 # Build a Wi-Fi management target and use its installed runtime scripts.
 init_sys; reset_target; ifaces_wifi_mgmt; write_resolv
@@ -639,6 +841,7 @@ export PWE_HN_RFKILL=rfkill
 export PWE_HN_PING=true
 export PWE_HN_TIMEOUT=true
 export PWE_HN_SLEEP=true
+export PWE_HN_WPA_CLI=wpa_cli
 export PWE_HN_LOGGER=true
 export PWE_TEST_RUNTIME_IP=$MOCK_BIN/runtime-ip
 export PWE_TEST_IFUP_LOG=$TMP/ifup.log
@@ -646,12 +849,19 @@ export PWE_TEST_IFDOWN_LOG=$TMP/ifdown.log
 export PWE_TEST_IFUP_COUNT=$TMP/ifup.count
 export PWE_TEST_MODPROBE_LOG=$TMP/modprobe.log
 export PWE_TEST_SYS=$SYS
+export PWE_TEST_WPA_FILE=$TMP/wpa.state
+export PWE_TEST_SLEEP_LOG=$TMP/sleep.log
+export PWE_TEST_SLEEP_COUNT=$TMP/sleep.count
+export PWE_TEST_PING_COUNT=$TMP/ping.count
 export PATH="$MOCK_BIN:$APPLY_PATH"
 
 export PWE_TEST_RFKILL_LOG=$TMP/rfkill.log
 reset_runtime_logs() {
     : >"$PWE_TEST_IFUP_LOG"; : >"$PWE_TEST_IFDOWN_LOG"; : >"$PWE_TEST_MODPROBE_LOG"; : >"$PWE_TEST_RFKILL_LOG"
-    rm -f "$PWE_TEST_IFUP_COUNT" "$PWE_HN_RECOVER_STATUS_FILE" "$PWE_HN_STATUS_FILE"
+    : >"$PWE_TEST_SLEEP_LOG"
+    rm -f "$PWE_TEST_IFUP_COUNT" "$PWE_TEST_SLEEP_COUNT" "$PWE_TEST_PING_COUNT" \
+        "$PWE_HN_RECOVER_STATUS_FILE" "$PWE_HN_STATUS_FILE"
+    printf 'wpa_state=COMPLETED\n' >"$PWE_TEST_WPA_FILE"
 }
 
 # already connected -> no-op
@@ -705,6 +915,51 @@ check "recover after modprobe success exits 0" "[[ $rc -eq 0 ]]"
 check "recover after modprobe status=recovered" "grep -q '^status=recovered$' '$PWE_HN_RECOVER_STATUS_FILE'"
 init_sys
 
+# F4: static IPv4 exists before association completes; recover must not treat
+# IPv4-only as connected -- it retries association via ifdown/ifup.
+reset_runtime_logs
+printf 'wpa_state=SCANNING\n' >"$PWE_TEST_WPA_FILE"
+PWE_TEST_NET_UP=1 PWE_TEST_WPA_ON_IFUP=COMPLETED PWE_HN_RECOVER_ATTEMPTS=1 \
+    PWE_HN_RECOVER_WAIT=1 PWE_HN_RECOVER_GRACE=0 PWE_HN_IFUP_TIMEOUT=0 \
+    bash "$RECOVER" >/dev/null 2>"$TMP/recover-f4.log"
+rc=$?
+check "F4: recover retries IPv4-present but unassociated link (rc 0)" "[[ $rc -eq 0 ]]"
+check "F4: recover F4 status=recovered attempts=1" "grep -q '^status=recovered$' '$PWE_HN_RECOVER_STATUS_FILE' && grep -q '^attempts=1$' '$PWE_HN_RECOVER_STATUS_FILE'"
+check "F4: recover F4 called ifdown --force and ifup" "grep -qx -- '--force wlan0' '$PWE_TEST_IFDOWN_LOG' && grep -qx 'wlan0' '$PWE_TEST_IFUP_LOG'"
+check "F4: recover F4 did not claim already connected" "! grep -q 'already associated\|already has IPv4' '$TMP/recover-f4.log'"
+unset PWE_TEST_WPA_ON_IFUP
+
+# F4: in-progress association finishes during the grace wait -> no ifdown/ifup.
+reset_runtime_logs
+printf 'wpa_state=SCANNING\n' >"$PWE_TEST_WPA_FILE"
+: >"$PWE_TEST_SLEEP_LOG"
+PWE_TEST_NET_UP=1 PWE_HN_RECOVER_GRACE=3 PWE_HN_SLEEP=fake-sleep \
+    PWE_TEST_WPA_AFTER_SLEEPS=2 PWE_HN_RECOVER_WAIT=1 PWE_HN_IFUP_TIMEOUT=0 \
+    bash "$RECOVER" >/dev/null 2>"$TMP/recover-grace.log"
+rc=$?
+check "F4: recover grace wait for association exits 0" "[[ $rc -eq 0 ]]"
+check "F4: recover grace wait records status=ok attempts=0" "grep -q '^status=ok$' '$PWE_HN_RECOVER_STATUS_FILE' && grep -q '^attempts=0$' '$PWE_HN_RECOVER_STATUS_FILE'"
+check "F4: recover grace wait did not tear down wpa_supplicant" "[[ ! -s '$PWE_TEST_IFUP_LOG' && ! -s '$PWE_TEST_IFDOWN_LOG' ]]"
+check "F4: recover grace wait logged wait and association time" "grep -q 'not associated yet' '$TMP/recover-grace.log' && grep -q 'associated after 2s' '$TMP/recover-grace.log'"
+
+# F4: sysfs carrier fallback when wpa_cli is unavailable.
+reset_runtime_logs
+echo 0 >"$SYS/wlan0/carrier"
+PWE_HN_WPA_CLI=/nonexistent-wpa-cli PWE_TEST_NET_UP=1 PWE_HN_RECOVER_GRACE=0 \
+    PWE_HN_RECOVER_ATTEMPTS=1 PWE_HN_RECOVER_WAIT=0 PWE_HN_IFUP_TIMEOUT=0 \
+    bash "$RECOVER" >/dev/null 2>"$TMP/recover-carrier0.log"
+rc=$?
+check "F4: carrier=0 + IPv4 is not treated as connected (rc 1)" "[[ $rc -eq 1 ]]"
+check "F4: carrier=0 triggers ifdown/ifup retry" "grep -qx -- '--force wlan0' '$PWE_TEST_IFDOWN_LOG' && grep -qx 'wlan0' '$PWE_TEST_IFUP_LOG'"
+echo 1 >"$SYS/wlan0/carrier"
+reset_runtime_logs
+PWE_HN_WPA_CLI=/nonexistent-wpa-cli PWE_TEST_NET_UP=1 bash "$RECOVER" >/dev/null 2>&1
+rc=$?
+check "F4: carrier=1 + IPv4 is treated as connected (rc 0, no ifup)" "[[ $rc -eq 0 && ! -s '$PWE_TEST_IFUP_LOG' ]]"
+rm -f "$SYS/wlan0/carrier"
+export PWE_HN_WPA_CLI=wpa_cli
+init_sys
+
 # ---------- test 11: firstboot verification ---------------------------------
 reset_runtime_logs
 PWE_TEST_NET_UP=1 bash "$FIRSTBOOT" >/dev/null 2>"$TMP/fb1.log"
@@ -728,12 +983,50 @@ PWE_TEST_NET_UP=1 PWE_HN_RESOLV_CONF=$TMP/empty-resolv bash "$FIRSTBOOT" >/dev/n
 PWE_TEST_NET_UP=1 PWE_HN_RESOLV_CONF=$TMP/empty-resolv bash "$FIRSTBOOT" >/dev/null 2>&1
 check "firstboot missing DNS marks degraded" "grep -q '^status=degraded$' '$PWE_HN_STATUS_FILE' && grep -q 'dns=missing' '$PWE_HN_STATUS_FILE'"
 
+# F4: association completes during the bounded wait -> verify succeeds.
+reset_runtime_logs
+printf 'wpa_state=SCANNING\n' >"$PWE_TEST_WPA_FILE"
+: >"$PWE_TEST_SLEEP_LOG"
+PWE_TEST_NET_UP=1 PWE_HN_SLEEP=fake-sleep PWE_TEST_WPA_AFTER_SLEEPS=2 PWE_HN_FIRSTBOOT_WAIT=5 \
+    bash "$FIRSTBOOT" >/dev/null 2>"$TMP/fb-assoc.log"
+rc=$?
+check "F4: firstboot waits for association and exits 0" "[[ $rc -eq 0 ]]"
+check "F4: firstboot association success status=ok" "grep -q '^status=ok$' '$PWE_HN_STATUS_FILE'"
+check "F4: firstboot detail records assoc=yes + reachable gateway" "grep -q 'assoc=yes' '$PWE_HN_STATUS_FILE' && grep -q 'gw=192.168.1.1' '$PWE_HN_STATUS_FILE' && grep -q 'reachable' '$PWE_HN_STATUS_FILE'"
+check "F4: firstboot waited >= 2 cycles for association" "[[ \$(wc -l <'$PWE_TEST_SLEEP_LOG') -ge 2 ]]"
+
+# F4: association never completes -> bounded wait, degraded with assoc=no.
+reset_runtime_logs
+printf 'wpa_state=SCANNING\n' >"$PWE_TEST_WPA_FILE"
+: >"$PWE_TEST_SLEEP_LOG"
+PWE_TEST_NET_UP=1 PWE_HN_SLEEP=fake-sleep PWE_HN_FIRSTBOOT_WAIT=2 \
+    bash "$FIRSTBOOT" >/dev/null 2>"$TMP/fb-assoc-fail.log"
+rc=$?
+check "F4: firstboot never-associated still exits 0" "[[ $rc -eq 0 ]]"
+check "F4: firstboot never-associated degraded with assoc=no" "grep -q '^status=degraded$' '$PWE_HN_STATUS_FILE' && grep -q 'assoc=no' '$PWE_HN_STATUS_FILE'"
+check "F4: firstboot bounded association wait (2 sleeps, no gw check)" "[[ \$(wc -l <'$PWE_TEST_SLEEP_LOG') -eq 2 ]] && ! grep -q 'gw=.*reachable' '$PWE_HN_STATUS_FILE'"
+
+# F4: gateway ping is retried a bounded number of times after association.
+reset_runtime_logs
+printf 'wpa_state=COMPLETED\n' >"$PWE_TEST_WPA_FILE"
+: >"$PWE_TEST_SLEEP_LOG"
+PWE_TEST_NET_UP=1 PWE_HN_SLEEP=fake-sleep PWE_HN_PING=fake-ping PWE_HN_TIMEOUT=fake-timeout \
+    PWE_TEST_PING_SUCCEED_AFTER=2 PWE_HN_FIRSTBOOT_GW_TRIES=3 \
+    bash "$FIRSTBOOT" >/dev/null 2>"$TMP/fb-gw.log"
+rc=$?
+check "F4: firstboot retries gateway ping and succeeds" "[[ $rc -eq 0 ]] && grep -q '^status=ok$' '$PWE_HN_STATUS_FILE' && grep -q 'gw=192.168.1.1' '$PWE_HN_STATUS_FILE' && grep -q 'reachable' '$PWE_HN_STATUS_FILE'"
+check "F4: gateway ping attempted twice (fail then success)" "[[ \$(cat '$PWE_TEST_PING_COUNT') -eq 2 ]]"
+export PWE_HN_PING=true PWE_HN_TIMEOUT=true PWE_HN_SLEEP=true
+unset PWE_TEST_PING_SUCCEED_AFTER
+rm -f "$PWE_TEST_PING_COUNT"
+
 # ---------- test 12: repair tool --------------------------------------------
 export PWE_HN_RESOLV_CONF=$TARGET/etc/resolv.conf
 export PWE_HN_RESOLV_BACKUP=$TARGET/etc/resolv.conf.pve-static
 reset_runtime_logs
 PWE_TEST_NET_UP=1 bash "$REPAIR" status >"$TMP/repair-status.txt" 2>&1
 check "repair status prints role/iface/DNS" "grep -q 'role=mngmt' '$TMP/repair-status.txt' && grep -q 'iface: wlan0' '$TMP/repair-status.txt' && grep -q 'resolv.conf' '$TMP/repair-status.txt'"
+check "repair status prints association state" "grep -q 'association: yes' '$TMP/repair-status.txt'"
 
 reset_runtime_logs
 PWE_TEST_NET_UP=1 bash "$REPAIR" reconnect >/dev/null 2>&1
@@ -773,5 +1066,6 @@ SSID='TestNet'
 
 # ---------- summary ------------------------------------------------------------
 echo
+((SKIP == 0)) || echo "skipped: $SKIP"
 echo "passed: $PASS  failed: $FAIL"
 [[ "$FAIL" -eq 0 ]]

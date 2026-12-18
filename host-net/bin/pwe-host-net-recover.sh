@@ -5,12 +5,18 @@
 # proxmox-wifi-recover.service after networking.service (ifupdown2) and
 # before proxmox-wifi-verify.service.
 #
-# If the Wi-Fi interface already has an IPv4 address (and, for the management
-# role, a default route), this is a no-op. Otherwise it:
+# If the Wi-Fi interface is associated (wpa_cli wpa_state=COMPLETED, or sysfs
+# carrier/operstate when wpa_cli is unavailable), has an IPv4 address and,
+# for the management role, a default route, this is a no-op. Otherwise it:
+#   * if IPv4 is already configured but association has not completed yet
+#     (ifupdown2 starts wpa_supplicant asynchronously), waits up to
+#     PWE_HN_RECOVER_GRACE seconds (default 15) for association before
+#     touching the link
 #   * tries rfkill unblock + modprobe wl when the interface is missing
 #   * runs ifdown --force <iface> + ifup <iface> up to
 #     PWE_HN_RECOVER_ATTEMPTS times (default 2), waiting up to
-#     PWE_HN_RECOVER_WAIT seconds after each attempt
+#     PWE_HN_RECOVER_WAIT seconds (default 20) after each attempt for
+#     association + IPv4 + route
 #   * writes /run/proxmox-wifi/recover-status.env (mode 0600) and logs to the
 #     journal
 #
@@ -31,7 +37,8 @@ source "$PWE_HN_HOME/lib/pwe-hostnet-common.sh" 2>/dev/null || {
 HOSTENV=${PWE_HN_HOSTENV_FILE:-$PWE_HN_HOSTENV}
 STATUS_FILE=${PWE_HN_RECOVER_STATUS_FILE:-/run/proxmox-wifi/recover-status.env}
 ATTEMPTS=${PWE_HN_RECOVER_ATTEMPTS:-2}
-WAIT=${PWE_HN_RECOVER_WAIT:-10}
+WAIT=${PWE_HN_RECOVER_WAIT:-20}
+GRACE=${PWE_HN_RECOVER_GRACE:-15}
 DELAY=${PWE_HN_RECOVER_DELAY:-5}
 IFACE_WAIT=${PWE_HN_RECOVER_IFACE_WAIT:-10}
 IFUP_TIMEOUT=${PWE_HN_IFUP_TIMEOUT:-45}
@@ -93,6 +100,7 @@ iface_has_ipv4() {
 
 iface_ready() {
     iface_has_ipv4 || return 1
+    hn_wifi_associated "$IFACE" || return 1
     if [[ "$ROLE" == mngmt ]]; then
         hn_has_default_route "$IFACE" || return 1
     fi
@@ -100,9 +108,29 @@ iface_ready() {
 }
 
 if iface_ready; then
-    write_status ok 0 "already connected: $IFACE has IPv4 addressing"
-    log_msg "wireless interface $IFACE ($ROLE role) already has IPv4 connectivity; no retry needed"
+    write_status ok 0 "already connected: $IFACE is associated with IPv4 addressing"
+    log_msg "wireless interface $IFACE ($ROLE role) is associated and has IPv4 connectivity; no retry needed"
     exit 0
+fi
+
+# Static addressing (and DHCP on some paths) is applied before wpa_supplicant
+# finishes the 802.11 handshake. Do not tear the interface down mid-association:
+# wait bounded for the in-progress association first.
+if ((GRACE > 0)) && iface_has_ipv4 && ! hn_wifi_associated "$IFACE"; then
+    log_msg "wireless interface $IFACE has IPv4 addressing but is not associated yet; waiting up to ${GRACE}s for association"
+    waited=0
+    while ((waited < GRACE)); do
+        if iface_ready; then
+            break
+        fi
+        "$PWE_HN_SLEEP" 1
+        ((waited++))
+    done
+    if iface_ready; then
+        write_status ok 0 "associated after ${waited}s grace wait: $IFACE has IPv4 addressing"
+        log_msg "wireless interface $IFACE ($ROLE role) associated after ${waited}s; no retry needed"
+        exit 0
+    fi
 fi
 
 # Bring the interface back if the module/radio did not come up.
@@ -152,12 +180,12 @@ while ((attempt < ATTEMPTS)); do
         "$PWE_HN_SLEEP" 1
         ((waited++))
     done
-    log_warn "recovery attempt $attempt failed for $IFACE (ifup rc=$last_rc): no usable IPv4 addressing (role=$ROLE)"
+    log_warn "recovery attempt $attempt failed for $IFACE (ifup rc=$last_rc): not associated or no usable IPv4 addressing (role=$ROLE)"
     if ((attempt < ATTEMPTS)); then
         "$PWE_HN_SLEEP" "$DELAY"
     fi
 done
 
-write_status failed "$ATTEMPTS" "no usable IPv4 connectivity on $IFACE after $ATTEMPTS attempts (ifup rc=$last_rc)"
+write_status failed "$ATTEMPTS" "no associated IPv4 connectivity on $IFACE after $ATTEMPTS attempts (ifup rc=$last_rc)"
 log_warn "wireless interface $IFACE still down after $ATTEMPTS attempts; manual recovery: 'proxmox-wifi-repair status', 'proxmox-wifi-repair reconnect' or 'proxmox-wifi-repair ethernet'"
 exit 1

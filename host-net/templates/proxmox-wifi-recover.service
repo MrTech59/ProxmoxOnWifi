@@ -9,6 +9,10 @@ ConditionPathExists=/etc/pve-wifi/host.env
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/proxmox-wifi-recover
+# Budget: 15 s association grace wait + 2 attempts x (45 s ifup + 20 s wait)
+# + 5 s delay = 150 s worst case. The script checks wpa_cli wpa_state=COMPLETED
+# (or sysfs carrier/operstate) in addition to IPv4/route before declaring the
+# link usable or recovered.
 TimeoutStartSec=180
 # Exit 1 is a recorded recovery failure (never a failed boot unit); the
 # result is written to /run/proxmox-wifi/recover-status.env and the journal.

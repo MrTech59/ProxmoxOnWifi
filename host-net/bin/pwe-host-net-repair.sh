@@ -16,7 +16,7 @@
 # Environment overrides (tests/recovery): PWE_HN_HOSTENV_FILE,
 # PWE_HN_STATUS_FILE, PWE_HN_RECOVER_STATUS_FILE, PWE_HN_RESOLV_CONF,
 # PWE_HN_RESOLV_BACKUP, PWE_HN_IFUP, PWE_HN_IFDOWN, PWE_HN_IP,
-# PWE_HN_SYS_CLASS_NET.
+# PWE_HN_SYS_CLASS_NET, PWE_HN_WPA_CLI.
 
 set -u
 
@@ -65,9 +65,13 @@ cmd_status() {
     if [[ -d "$PWE_HN_SYS_CLASS_NET/$iface" ]]; then
         printf 'link: present (%s)\n' "$iface"
         "$PWE_HN_IP" -brief addr show dev "$iface" 2>/dev/null | sed 's/^/  /'
-        local oper
+        local oper assoc=no
         oper=$(cat "$PWE_HN_SYS_CLASS_NET/$iface/operstate" 2>/dev/null || echo unknown)
         printf 'operstate: %s\n' "$oper"
+        if hn_wifi_associated "$iface"; then
+            assoc=yes
+        fi
+        printf 'association: %s (wpa_state=COMPLETED/carrier)\n' "$assoc"
         "$PWE_HN_IP" route show default dev "$iface" 2>/dev/null | sed 's/^/  /'
     else
         printf 'link: MISSING (%s not present; is the wl module loaded?)\n' "$iface"

@@ -22,8 +22,17 @@
 #                                                       rewritten; everything else
 #                                                       is preserved)
 #   /etc/systemd/network/10-proxmox-wifi.link          (0644, stable name;
+#                                                       Type=wlan so it matches
+#                                                       wireless DEVTYPE=wlan;
 #                                                       skipped when PVE's own
 #                                                       50-pmx-*.link pins the MAC)
+#   /usr/local/lib/systemd/network/50-pmx-*.link       (when adopted for the
+#                                                       Wi-Fi MAC and its
+#                                                       Type=ether never matches
+#                                                       wireless netdevs, the
+#                                                       Type= line is corrected
+#                                                       to Type=wlan; MAC/Name/
+#                                                       comments/mode preserved)
 #   /etc/pve-wifi/host.env                             (0644, non-secret)
 #   /etc/resolv.conf (+ /etc/resolv.conf.pve-static)   (Wi-Fi management DNS)
 #   /etc/pve-wifi/dns-from-dhcp                        (DHCP DNS opt-in marker)
@@ -212,8 +221,32 @@ fi
 }
 
 STOCK_PIN=''
-if STOCK_PIN=$(hn_stock_pin_name "$TARGET_ROOT" "$MAC"); then
+STOCK_PIN_FILE=''
+STOCK_PIN_TYPE=''
+STOCK_PIN_FIX=0
+if STOCK_PIN_FILE=$(hn_stock_pin_file "$TARGET_ROOT" "$MAC"); then
+    if [[ ! -f "$STOCK_PIN_FILE" || -L "$STOCK_PIN_FILE" ]]; then
+        hn_die "stock PVE pin $STOCK_PIN_FILE is not a regular file; refusing to adopt or modify it"
+        exit 1
+    fi
+    STOCK_PIN=$(hn_link_name "$STOCK_PIN_FILE")
     hn_validate_iface "$STOCK_PIN" || { hn_die "stock PVE pin name '$STOCK_PIN' is invalid"; exit 1; }
+    STOCK_PIN_TYPE=$(hn_link_match_type "$STOCK_PIN_FILE")
+    case "$STOCK_PIN_TYPE" in
+        ''|wlan)
+            # Matches wireless netdevs (DEVTYPE=wlan): adopt unchanged.
+            ;;
+        ether)
+            # PVE's installer writes Type=ether for every NIC, including
+            # wireless ones; Type=ether never matches DEVTYPE=wlan, so udev
+            # would skip the rename. Correct it to Type=wlan below.
+            STOCK_PIN_FIX=1
+            ;;
+        *)
+            hn_die "stock PVE pin $STOCK_PIN_FILE has Type=$STOCK_PIN_TYPE which cannot match a wireless device (DEVTYPE=wlan); refusing to adopt it"
+            exit 1
+            ;;
+    esac
     if [[ -n "$CANON_NAME" && "$CANON_NAME" != "$STOCK_PIN" ]]; then
         hn_die "--canon-name '$CANON_NAME' conflicts with the existing PVE pin '$STOCK_PIN' for MAC $MAC"
         exit 1
@@ -223,8 +256,8 @@ if STOCK_PIN=$(hn_stock_pin_name "$TARGET_ROOT" "$MAC"); then
 else
     STOCK_PIN=''
     if [[ -z "$CANON_NAME" && -f "$OUR_LINK" ]]; then
-        LINK_MAC=$(awk -F= '/^[[:space:]]*MACAddress[[:space:]]*=/{gsub(/[[:space:]]/,"",$2); print tolower($2); exit}' "$OUR_LINK")
-        LINK_NAME=$(awk -F= '/^[[:space:]]*Name[[:space:]]*=/{gsub(/[[:space:]]/,"",$2); print $2; exit}' "$OUR_LINK")
+        LINK_MAC=$(hn_link_mac "$OUR_LINK")
+        LINK_NAME=$(hn_link_name "$OUR_LINK")
         if [[ "$LINK_MAC" == "$MAC" && -n "$LINK_NAME" ]]; then
             CANON_NAME=$LINK_NAME
         fi
@@ -320,6 +353,22 @@ elif [[ "$DHCP_DNS" == 1 ]]; then
     hn_warn "--dhcp-dns ignored: configured method is '$METHOD', not dhcp"
 fi
 
+# Prepare the corrected stock PVE pin before any target mutation (fail closed).
+STOCK_PIN_MODE=''
+if [[ "$PINNED_BY" == proxmox && "$STOCK_PIN_FIX" == 1 ]]; then
+    STOCK_PIN_MODE=$(stat -c %a "$STOCK_PIN_FILE")
+    if ! hn_link_set_match_type "$STOCK_PIN_FILE" wlan >"$TMP/stockpin.link"; then
+        hn_die "failed to render corrected stock PVE pin $STOCK_PIN_FILE"
+        exit 1
+    fi
+    if [[ "$(hn_link_match_type "$TMP/stockpin.link")" != wlan ||
+        "$(hn_link_mac "$TMP/stockpin.link")" != "$MAC" ||
+        "$(hn_link_name "$TMP/stockpin.link")" != "$STOCK_PIN" ]]; then
+        hn_die "corrected stock PVE pin $STOCK_PIN_FILE failed sanity checks (expected Type=wlan, MAC=$MAC, Name=$STOCK_PIN)"
+        exit 1
+    fi
+fi
+
 # --- 6. Apply target files --------------------------------------------------
 ORIG_MODE=$(stat -c %a "$IFACES_FILE")
 hn_write_file "$DROPIN" 600 <"$TMP/dropin"
@@ -333,18 +382,23 @@ else
 fi
 
 if [[ "$PINNED_BY" == proxmox ]]; then
+    if [[ "$STOCK_PIN_FIX" == 1 ]]; then
+        hn_write_file "$STOCK_PIN_FILE" "$STOCK_PIN_MODE" <"$TMP/stockpin.link"
+        hn_log "corrected stock PVE pin $STOCK_PIN_FILE: Type=ether -> Type=wlan (wireless DEVTYPE=wlan)"
+    else
+        hn_log "using stock PVE pin $STOCK_PIN_FILE ($MAC -> $CANON_NAME, Type=${STOCK_PIN_TYPE:-unset})"
+    fi
     if [[ -f "$OUR_LINK" ]]; then
         rm -f "$OUR_LINK"
         hn_log "removed $OUR_LINK in favour of PVE pin -> $CANON_NAME"
     fi
-    hn_log "using stock PVE pin $MAC -> $CANON_NAME"
 else
     hn_write_file "$OUR_LINK" 644 <<EOF
 # Proxmox Wi-Fi Edition: stable wireless interface name.
 # Matches by permanent MAC; the wireless interface becomes $CANON_NAME.
 [Match]
 MACAddress=$MAC
-Type=ether
+Type=wlan
 
 [Link]
 Name=$CANON_NAME

@@ -52,10 +52,15 @@ are preflighted before any network write).
    (Wi-Fi in a mixed bridge, bond member, VLAN on Wi-Fi) fail closed.
 
 3. **Stable interface naming**: `/etc/systemd/network/10-proxmox-wifi.link`
-   (mode 0644, `MACAddress=...`, `Type=ether`, `Name=wlan0`). If the installer
-   already wrote a PVE pin (`/usr/local/lib/systemd/network/50-pmx-*.link`
+   (mode 0644, `MACAddress=...`, `Type=wlan`, `Name=wlan0`). `Type=wlan`
+   matches wireless netdevs (`DEVTYPE=wlan`); `Type=ether` never would. If
+   the installer already wrote a PVE pin (`/usr/local/lib/systemd/network/50-pmx-*.link`
    for the same MAC), that name is adopted and no conflicting link file is
-   created.
+   created. Proxmox 9.3 writes those stock pins with `Type=ether` for every
+   NIC, so when the adopted pin has `Type=ether`, only that line in `[Match]`
+   is corrected to `Type=wlan` (mode, MAC, Name and comments preserved;
+   idempotent). `Type=wlan`/no-`Type=` stock pins are left untouched; any
+   other `Type=` value fails closed.
 
 4. **`/etc/pve-wifi/host.env`** (mode 0644, non-secret): role
    (`mngmt`/`uplink`), canonical/kernel name, MAC, SSID, method, IP/prefix,
@@ -102,16 +107,25 @@ are preflighted before any network write).
 
 - **Normal boot:** `networking.service` runs `ifup -a` (ifupdown2); the
   `wpasupplicant` ifupdown hooks start the supplicant for `wpa-*` options and
-  the stanza's `inet dhcp|static` brings up addressing.
-- **Failed association / DHCP:** `proxmox-wifi-recover` checks for IPv4 (and
-  a default route for the management role). If missing: tries
-  `rfkill unblock wifi` + `modprobe wl` when the interface is absent, then
-  `ifdown --force <iface>` + `ifup <iface>` up to 2 attempts (45 s each,
-  10 s settle), writes `/run/proxmox-wifi/recover-status.env` and journals
-  every attempt. Exit 1 is recorded but tolerated by the unit.
-- **Verification:** `proxmox-wifi-firstboot` checks IPv4, gateway ping, default
-  route (management role) and nameserver presence, writes
-  `/run/proxmox-wifi/host-status.env`, journals, exits 0.
+  the stanza's `inet dhcp|static` brings up addressing. Association can finish
+  several seconds after addressing is applied; recovery/verification treat
+  the link as usable only when `wpa_cli -i <iface> status` reports
+  `wpa_state=COMPLETED` (or, without `wpa_cli`, sysfs `carrier=1` /
+  `operstate=up`) in addition to IPv4 (and a default route for management).
+- **Failed association / DHCP:** `proxmox-wifi-recover` first waits up to
+  15 s (`PWE_HN_RECOVER_GRACE`) for an in-progress association when IPv4 is
+  already present, without tearing down `wpa_supplicant`. If still not usable:
+  tries `rfkill unblock wifi` + `modprobe wl` when the interface is absent,
+  then `ifdown --force <iface>` + `ifup <iface>` up to 2 attempts (45 s ifup
+  timeout, 20 s wait per attempt for association + IPv4 + route, 5 s delay),
+  writes `/run/proxmox-wifi/recover-status.env` and journals every attempt.
+  Exit 1 is recorded but tolerated by the unit.
+- **Verification:** `proxmox-wifi-firstboot` waits up to 20 s
+  (`PWE_HN_FIRSTBOOT_WAIT`) for association + IPv4 (+ default route for
+  management), retries the gateway ping up to 3 times
+  (`PWE_HN_FIRSTBOOT_GW_TRIES`), checks nameserver presence, writes
+  `/run/proxmox-wifi/host-status.env` (detail includes `assoc=yes|no`),
+  journals, exits 0.
 - **Ethernet fallback is inherent:** Ethernet management installs keep their
   `eth0`/`vmbr0` config byte-for-byte and Wi-Fi is additive; a failed Wi-Fi
   link never fails `networking.service`'s Ethernet configuration or the boot
@@ -122,7 +136,7 @@ are preflighted before any network write).
 ### Manual recovery commands (installed host)
 
 ```bash
-proxmox-wifi-repair status                  # config, link, IP, routes, resolv.conf, status files
+proxmox-wifi-repair status                  # config, link, association, IP, routes, resolv.conf, status files
 proxmox-wifi-repair reconnect               # ifdown --force + ifup + re-verify
 proxmox-wifi-repair up | down
 proxmox-wifi-repair dns-refresh             # rewrite mgmt resolv.conf from host.env DNS
@@ -175,8 +189,11 @@ if the staged payload hook lacks the T6 host-net invocation.
 
 - WPA2-PSK (or open) only; IPv4 only; no WPA3/802.1X/static IPv6.
 - Real boot/association/DHCP/recovery behavior on ifupdown2 + wpasupplicant is
-  covered by mocked tests only until T9 (QEMU) and T10 (Mac mini). The driver
-  advertises cfg80211/nl80211; if hardware association fails, test legacy
+  covered by mocked tests plus T9 QEMU runs; the T9 rework fixes here (F1
+  `/dev/fd`-absent live paths, F3 `Type=wlan` pins, F4 association-aware boot
+  waits) require the rebuilt ISO and a T9 re-run to confirm end-to-end. T10
+  remains the physical Mac mini/BCM4360 gate. The driver advertises
+  cfg80211/nl80211; if hardware association fails, test legacy
   `wpa-driver wext` as a diagnostic fallback (see `docs/wifi-driver.md`).
 - A kernel upgrade orphans the out-of-tree `wl.ko` for `7.0.14-30-pve`;
   recovery reports the missing interface. Rebuild/reinstall

@@ -13,6 +13,7 @@
 : "${PWE_HN_MODPROBE:=modprobe}"
 : "${PWE_HN_RFKILL:=rfkill}"
 : "${PWE_HN_WPA_PASSPHRASE:=wpa_passphrase}"
+: "${PWE_HN_WPA_CLI:=wpa_cli}"
 : "${PWE_HN_PING:=ping}"
 : "${PWE_HN_TIMEOUT:=timeout}"
 : "${PWE_HN_SLEEP:=sleep}"
@@ -263,6 +264,41 @@ hn_has_default_route() { # <iface>
     "$PWE_HN_IP" route show default dev "$iface" 2>/dev/null | grep -q .
 }
 
+hn_iface_link_up() { # <iface> -> 0 when the wireless link reports carrier up
+    local iface=$1 dir="$PWE_HN_SYS_CLASS_NET/$1" carrier state
+    [[ -d "$dir" ]] || return 1
+    if [[ -r "$dir/carrier" ]]; then
+        carrier=$(cat "$dir/carrier" 2>/dev/null || true)
+        carrier=${carrier//[[:space:]]/}
+        [[ "$carrier" == 1 ]]
+        return
+    fi
+    if [[ -r "$dir/operstate" ]]; then
+        state=$(cat "$dir/operstate" 2>/dev/null || true)
+        state=${state//[[:space:]]/}
+        [[ "$state" == up ]]
+        return
+    fi
+    return 1
+}
+
+# Wireless association check used by boot recovery/verification:
+#   1. wpa_cli status -> wpa_state=COMPLETED (authoritative when available)
+#   2. fallback: sysfs carrier==1, or operstate==up when carrier is absent.
+hn_wifi_associated() { # <iface>
+    local iface=$1 dir="$PWE_HN_SYS_CLASS_NET/$1" out='' state=''
+    [[ -d "$dir" ]] || return 1
+    if hn_have "$PWE_HN_WPA_CLI"; then
+        out=$("$PWE_HN_WPA_CLI" -i "$iface" status 2>/dev/null || true)
+        state=$(printf '%s\n' "$out" | sed -n 's/^wpa_state=//p' | head -n 1)
+        if [[ -n "$state" ]]; then
+            [[ "$state" == COMPLETED ]]
+            return
+        fi
+    fi
+    hn_iface_link_up "$iface"
+}
+
 hn_first_nameserver() { # <resolv-file>
     local file=$1
     sed -n 's/^[[:space:]]*nameserver[[:space:]]\{1,\}\([0-9.]\{7,\}\)[[:space:]]*$/\1/p' "$file" 2>/dev/null |
@@ -271,23 +307,91 @@ hn_first_nameserver() { # <resolv-file>
 
 # --- interface naming -------------------------------------------------------
 
-# Return the interface name pinned by an existing Proxmox installer .link
-# file for the given MAC, if any. Proxmox writes 50-pmx-*.link files.
-hn_stock_pin_name() { # <target-root> <mac>
-    local root=$1 want=${2,,} file mac name dirs=()
+# Print the value of <key> in [<section>] of a systemd .link file, if present.
+hn_link_value() { # <file> <section> <key>
+    local file=$1 section=$2 key=$3
+    awk -v want="$section" -v key="$key" '
+        function trim(s) { gsub(/^[ \t]+/, "", s); gsub(/[ \t\r]+$/, "", s); return s }
+        /^[ \t]*\[/ {
+            line=$0; sub(/^[ \t]*\[/, "", line); sub(/\].*$/, "", line);
+            in_section = (trim(line) == want);
+            next
+        }
+        in_section && index($0, "=") > 0 {
+            eq = index($0, "=");
+            k = trim(substr($0, 1, eq - 1));
+            if (k == key) {
+                v = substr($0, eq + 1);
+                print trim(v);
+                exit
+            }
+        }
+    ' "$file"
+}
+
+hn_link_mac() { # <file> -> lowercase MAC from [Match]
+    hn_link_value "$1" Match MACAddress | tr 'A-Z' 'a-z'
+}
+
+hn_link_match_type() { # <file> -> Type= value from [Match] (empty when unset)
+    hn_link_value "$1" Match Type
+}
+
+hn_link_name() { # <file> -> Name= value from [Link]
+    hn_link_value "$1" Link Name
+}
+
+# Print a copy of a .link file with every Type= line in [Match] replaced by
+# Type=<new-type>; all other lines are preserved byte-for-byte.
+hn_link_set_match_type() { # <file> <type>
+    local file=$1 new=$2
+    PWE_HN_LINK_TYPE=$new awk '
+        function trim(s) { gsub(/^[ \t]+/, "", s); gsub(/[ \t\r]+$/, "", s); return s }
+        /^[ \t]*\[/ {
+            line=$0; sub(/^[ \t]*\[/, "", line); sub(/\].*$/, "", line);
+            in_match = (trim(line) == "Match");
+            print; next
+        }
+        in_match && index($0, "=") > 0 {
+            eq = index($0, "=");
+            if (trim(substr($0, 1, eq - 1)) == "Type") {
+                print substr($0, 1, eq) ENVIRON["PWE_HN_LINK_TYPE"];
+                next
+            }
+        }
+        { print }
+    ' "$file"
+}
+
+# Print the path of the existing Proxmox installer pin (.link) for <mac>,
+# if any. Proxmox writes 50-pmx-*.link files; lookup order is deterministic.
+hn_stock_pin_file() { # <target-root> <mac>
+    local root=$1 want=${2,,} file mac dirs=() candidates=''
     for dir in "$root/usr/local/lib/systemd/network" "$root/etc/systemd/network"; do
         [[ -d "$dir" ]] && dirs+=("$dir")
     done
     ((${#dirs[@]} > 0)) || return 1
+    candidates=$(find "${dirs[@]}" -maxdepth 1 -type f -name '50-pmx-*.link' 2>/dev/null | LC_ALL=C sort || true)
+    [[ -n "$candidates" ]] || return 1
     while IFS= read -r file; do
-        mac=$(awk -F= '/^[[:space:]]*MACAddress[[:space:]]*=/{gsub(/[[:space:]]/,"",$2); print tolower($2); exit}' "$file")
-        name=$(awk -F= '/^[[:space:]]*Name[[:space:]]*=/{gsub(/[[:space:]]/,"",$2); print $2; exit}' "$file")
-        if [[ "$mac" == "$want" && -n "$name" ]]; then
-            printf '%s\n' "$name"
+        [[ -n "$file" ]] || continue
+        mac=$(hn_link_mac "$file")
+        if [[ "${mac,,}" == "$want" ]]; then
+            printf '%s\n' "$file"
             return 0
         fi
-    done < <(find "${dirs[@]}" -maxdepth 1 -type f -name '50-pmx-*.link' 2>/dev/null | LC_ALL=C sort)
+    done <<<"$candidates"
     return 1
+}
+
+# Return the interface name pinned by an existing Proxmox installer .link
+# file for the given MAC, if any.
+hn_stock_pin_name() { # <target-root> <mac>
+    local file name
+    file=$(hn_stock_pin_file "$1" "$2") || return 1
+    name=$(hn_link_name "$file")
+    [[ -n "$name" ]] || return 1
+    printf '%s\n' "$name"
 }
 
 # Pick a stable canonical interface name (wlan0, wlan1, ...) that is not
@@ -302,13 +406,16 @@ hn_choose_canon_name() {
         name="${PWE_HN_CANON_PREFIX}${n}"
         local clash=0 dev
         if [[ -f "$ifaces_file" ]]; then
+            local matches
+            matches=$(grep -E "^(auto|iface|mapping)[[:space:]]+${name}([[:space:]]|$)" "$ifaces_file" || true)
             while IFS= read -r line; do
+                [[ -n "$line" ]] || continue
                 # fields: "auto <dev>" or "iface <dev> <method>"
                 dev=$(printf '%s\n' "$line" | awk '{print $2}')
                 [[ "$dev" == "$exclude_dev" ]] && continue
                 clash=1
                 break
-            done < <(grep -E "^(auto|iface|mapping)[[:space:]]+${name}([[:space:]]|$)" "$ifaces_file" || true)
+            done <<<"$matches"
         fi
         if ((clash == 0)); then
             local dir
@@ -413,7 +520,7 @@ EOF
 # Write a static resolv.conf from a DNS list, preserving any existing
 # 'search' line and backing up the pre-Wi-Fi file once.
 hn_write_resolv_conf() { # <resolv-file> <dns-csv> <backup-file>
-    local resolv=$1 dns=$2 backup=$3 dir tmp search='' line
+    local resolv=$1 dns=$2 backup=$3 dir tmp search='' line dns_list
     [[ -n "$dns" ]] || return 0
     hn_validate_dns_list "$dns" || {
         hn_die "invalid DNS list for resolv.conf: $dns"
@@ -433,9 +540,10 @@ hn_write_resolv_conf() { # <resolv-file> <dns-csv> <backup-file>
         printf '# Managed by Proxmox Wi-Fi Edition (host wireless DNS).\n'
         printf '# Static backup: /etc/resolv.conf.pve-static\n'
         [[ -n "${search// /}" ]] && printf 'search %s\n' "$search"
+        dns_list=$(hn_dns_lines "$dns")
         while IFS= read -r line; do
             [[ -n "$line" ]] && printf 'nameserver %s\n' "$line"
-        done < <(hn_dns_lines "$dns")
+        done <<<"$dns_list"
     } >"$tmp"
     chmod 644 "$tmp"
     if [[ -f "$resolv" ]] && cmp -s "$tmp" "$resolv"; then

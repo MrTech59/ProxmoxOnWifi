@@ -4,7 +4,10 @@
 #
 # Installed as /usr/local/sbin/proxmox-wifi-firstboot and run by
 # proxmox-wifi-verify.service after networking.service and
-# proxmox-wifi-recover.service. It observes the link, writes
+# proxmox-wifi-recover.service. It waits (bounded) for 802.11 association
+# (wpa_cli wpa_state=COMPLETED, or sysfs carrier/operstate), IPv4 addressing
+# and, for the management role, a default route; it then retries the gateway
+# ping a bounded number of times. It observes the link, writes
 # /run/proxmox-wifi/host-status.env (mode 0600), logs to the journal and
 # never fails or blocks boot (always exits 0).
 
@@ -21,7 +24,8 @@ source "$PWE_HN_HOME/lib/pwe-hostnet-common.sh" 2>/dev/null || {
 HOSTENV=${PWE_HN_HOSTENV_FILE:-$PWE_HN_HOSTENV}
 STATUS_FILE=${PWE_HN_STATUS_FILE:-/run/proxmox-wifi/host-status.env}
 RESOLV=${PWE_HN_RESOLV_CONF:-/etc/resolv.conf}
-WAIT=${PWE_HN_FIRSTBOOT_WAIT:-10}
+WAIT=${PWE_HN_FIRSTBOOT_WAIT:-20}
+GW_TRIES=${PWE_HN_FIRSTBOOT_GW_TRIES:-3}
 
 mkdir -p "$(dirname "$STATUS_FILE")" 2>/dev/null || true
 chmod 700 "$(dirname "$STATUS_FILE")" 2>/dev/null || true
@@ -45,22 +49,44 @@ if [[ -r "$HOSTENV" ]]; then
         while ((local_elapsed < WAIT)); do
             if [[ -d "$PWE_HN_SYS_CLASS_NET/$IFACE" ]]; then
                 addr=$(hn_iface_ipv4 "$IFACE")
-                [[ -n "$addr" ]] && break
+                if [[ -n "$addr" ]] && hn_wifi_associated "$IFACE"; then
+                    if [[ "$ROLE" != mngmt ]] || hn_has_default_route "$IFACE"; then
+                        break
+                    fi
+                fi
             fi
             "$PWE_HN_SLEEP" 1
             ((local_elapsed++))
         done
 
+        addr=''
+        assoc_ok=no
+        if [[ -d "$PWE_HN_SYS_CLASS_NET/$IFACE" ]]; then
+            addr=$(hn_iface_ipv4 "$IFACE")
+            if hn_wifi_associated "$IFACE"; then
+                assoc_ok=yes
+            fi
+        fi
+
         if [[ -z "$addr" ]]; then
-            DETAIL="$DETAIL; no IPv4 address after ${WAIT}s"
+            DETAIL="$DETAIL; no IPv4 address after ${WAIT}s (assoc=$assoc_ok)"
+        elif [[ "$assoc_ok" != yes ]]; then
+            DETAIL="$DETAIL; addr=$addr assoc=$assoc_ok (802.11 association did not complete after ${WAIT}s)"
         else
             gw_ok=unknown
             if [[ -n "$GW" ]]; then
-                if "$PWE_HN_TIMEOUT" 5 "$PWE_HN_PING" -c 2 -W 2 "$GW" >/dev/null 2>&1; then
-                    gw_ok=reachable
-                else
-                    gw_ok=unreachable
-                fi
+                gw_ok=unreachable
+                tries=0
+                while ((tries < GW_TRIES)); do
+                    tries=$((tries + 1))
+                    if "$PWE_HN_TIMEOUT" 5 "$PWE_HN_PING" -c 2 -W 2 "$GW" >/dev/null 2>&1; then
+                        gw_ok=reachable
+                        break
+                    fi
+                    if ((tries < GW_TRIES)); then
+                        "$PWE_HN_SLEEP" 1
+                    fi
+                done
             fi
             route_ok=unknown
             if [[ "$ROLE" == mngmt ]]; then
@@ -74,7 +100,7 @@ if [[ -r "$HOSTENV" ]]; then
             if grep -Eq '^[[:space:]]*nameserver[[:space:]]+[0-9]' "$RESOLV" 2>/dev/null; then
                 dns_ok=present
             fi
-            DETAIL="$DETAIL; addr=$addr gw=$GW($gw_ok) route=$route_ok dns=$dns_ok"
+            DETAIL="$DETAIL; addr=$addr assoc=$assoc_ok gw=$GW($gw_ok) route=$route_ok dns=$dns_ok"
             if [[ "$gw_ok" == reachable || "$gw_ok" == unknown ]] &&
                 [[ "$route_ok" != missing ]] && [[ "$dns_ok" != missing ]]; then
                 STATUS=ok

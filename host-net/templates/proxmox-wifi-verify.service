@@ -10,6 +10,9 @@ ConditionPathExists=/etc/pve-wifi/host.env
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/proxmox-wifi-firstboot
+# Budget: 20 s association/IPv4/route wait + up to 3 gateway ping tries
+# (5 s timeout each) + retry sleeps = ~38 s worst case. Firstboot waits for
+# association (wpa_cli wpa_state=COMPLETED or carrier) before marking degraded.
 TimeoutStartSec=60
 RemainAfterExit=no
 # This unit observes and logs; it never fails the boot.
