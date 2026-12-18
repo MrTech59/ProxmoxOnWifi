@@ -20,6 +20,34 @@ bash bundle/build-locally.sh
 # output:         dist/pwe-wifi-bundle-pve9.3-1-7.0.14-30-pve.zip (+ .sha256)
 ```
 
+### Windows (WSL2 wrapper)
+
+Native Windows cannot compile the Linux kernel module, so the Windows wrapper
+runs the same build inside WSL2:
+
+```bat
+:: from Explorer or cmd (pauses at the end so you can read the result)
+bundle\build-locally.cmd
+
+:: or directly
+powershell -NoProfile -ExecutionPolicy Bypass -File bundle\build-locally.ps1
+```
+
+Requires Windows 10 2004+ or Windows 11 with WSL2 and a **Debian 13 (trixie)**
+WSL distribution. If it is missing, run from an elevated PowerShell
+`wsl --install -d Debian`, reboot if prompted, then rerun the wrapper. The
+wrapper:
+
+- auto-detects a Debian 13 WSL distribution (override with `PWE_WSL_DISTRO`)
+- installs missing build packages once with `apt-get` inside that Debian WSL
+  (`curl ca-certificates build-essential bc dpkg-dev kmod binutils jq perl zip unzip`)
+- translates Windows `--work`/`--out` paths to WSL paths and forwards other options
+- runs `bundle/build-locally.sh` and prints the output directory
+
+For automation, set `PWE_NO_PAUSE=1` to skip the `.cmd` end pause. WSL2/Linux is
+still the build backend; this wrapper removes the manual Linux command line,
+not the Linux kernel build requirement.
+
 The script validates every pinned URL and downloads **only** from official
 hosts: `https://deb.debian.org`, `https://security.debian.org` and
 `https://download.proxmox.com` (HTTPS verified, pinned SHA-256/size, reject
