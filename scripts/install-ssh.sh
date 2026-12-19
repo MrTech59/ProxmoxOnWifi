@@ -146,6 +146,8 @@ if [[ "$DRY_RUN" == 1 ]]; then
 fi
 
 command -v sshd >/dev/null 2>&1 || die "sshd not found after package installation"
+mkdir -p /run/sshd
+chmod 0755 /run/sshd
 sshd -t || die "sshd configuration test failed"
 
 if [[ "$ALLOW_ROOT_PASSWORD" == 1 ]]; then
