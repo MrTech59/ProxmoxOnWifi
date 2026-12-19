@@ -158,6 +158,7 @@ Options:
 sudo bash install.sh --allow-root-password   # PermitRootLogin yes + PasswordAuthentication yes drop-in
 sudo bash install.sh --no-firewall           # do not open 22/tcp
 bash install.sh --dry-run                    # verify checksums and show planned changes
+sudo bash install.sh --log-dir /root/logs    # write logs to a specific directory
 \`\`\`
 
 \`install.sh\` verifies \`SHA256SUMS\`, unpacks/configures only missing or older
@@ -165,6 +166,18 @@ bundled packages with \`dpkg\`, enables \`ssh.service\` (or an existing
 \`ssh.socket\`), opens port 22 in active ufw/firewalld, and validates \`sshd -t\`.
 Existing sshd_config auth settings are not changed unless
 \`--allow-root-password\` is passed.
+
+## Logs
+
+When the bundle directory is writable, each run writes:
+
+- \`logs/install-<UTC>-<pid>.log\` — full transcript ending with \`finished ... (exit=N)\`
+- \`logs/install-result.txt\` — exit code, result, host/kernel, OpenSSH version,
+  allow-root-password flag, and log path
+
+If the bundle is read-only, logs fall back to
+\`/var/log/pwe-ssh-offline-install.log\` and
+\`/var/log/pwe-ssh-offline-install-result.txt\`. Use \`--log-dir DIR\` to override.
 EOF
 
 (

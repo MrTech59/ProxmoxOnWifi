@@ -13,11 +13,16 @@
 #   sudo bash scripts/install-ssh.sh --allow-root-password
 #   sudo bash scripts/install-ssh.sh --no-firewall
 #   bash scripts/install-ssh.sh --dry-run
+#
+# Logs go to /var/log/pwe-ssh-install-<UTC>-<pid>.log plus
+# /var/log/pwe-ssh-install-result.txt when root, or a temporary log dir for
+# non-root dry runs. --log-dir overrides.
 set -Eeuo pipefail
 
 OPEN_FIREWALL=1
 DRY_RUN=0
 ALLOW_ROOT_PASSWORD=0
+LOG_DIR=""
 
 log() { printf '[ssh-install] %s\n' "$*"; }
 die() { printf '[ssh-install] error: %s\n' "$*" >&2; exit 1; }
@@ -37,6 +42,7 @@ Options:
                          (off by default; allows root password SSH login)
   --no-firewall          do not open 22/tcp in ufw/firewalld
   --dry-run              print commands without installing or changing anything
+  --log-dir DIR          write logs to DIR instead of /var/log or temp dir
   -h, --help             show this help
 
 Packages: openssh-server, openssh-client (all dependencies resolved by APT).
@@ -48,11 +54,85 @@ while [[ $# -gt 0 ]]; do
         --allow-root-password) ALLOW_ROOT_PASSWORD=1 ;;
         --no-firewall) OPEN_FIREWALL=0 ;;
         --dry-run) DRY_RUN=1 ;;
+        --log-dir)
+            [[ $# -ge 2 ]] || die "--log-dir needs a directory"
+            LOG_DIR=$2
+            shift
+            ;;
         -h|--help) usage; exit 0 ;;
         *) die "unknown option: $1 (use --help)" ;;
     esac
     shift
 done
+
+LOG_FILE=""
+RESULT_FILE=""
+LOG_STARTED_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
+setup_logging() {
+    local dir candidate
+    local candidates=()
+    if [[ -n "$LOG_DIR" ]]; then
+        candidates=("$LOG_DIR")
+    elif [[ "$EUID" -eq 0 ]]; then
+        candidates=("/var/log")
+    else
+        candidates=("${TMPDIR:-/tmp}/pwe-ssh-install-logs")
+    fi
+    for candidate in "${candidates[@]}"; do
+        if mkdir -p "$candidate" 2>/dev/null &&
+           touch "$candidate/.pwe-write-test.$$" 2>/dev/null; then
+            rm -f "$candidate/.pwe-write-test.$$" 2>/dev/null || true
+            dir=$(cd "$candidate" && pwd) || continue
+            LOG_FILE="$dir/pwe-ssh-install-$LOG_STARTED_UTC-$$.log"
+            RESULT_FILE="$dir/pwe-ssh-install-result.txt"
+            if command -v tee >/dev/null 2>&1; then
+                exec > >(tee -a "$LOG_FILE") 2>&1
+            else
+                exec >>"$LOG_FILE" 2>&1
+            fi
+            return 0
+        fi
+    done
+    if [[ -n "$LOG_DIR" ]]; then
+        die "cannot write log directory: $LOG_DIR"
+    fi
+    log "warning: no writable log directory; logging to console only"
+    return 0
+}
+
+write_result() {
+    local rc=$1 result
+    [[ -n "$RESULT_FILE" ]] || return 0
+    if [[ "$rc" == 0 ]]; then result=ok; else result=failed; fi
+    {
+        printf 'finished_utc=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        printf 'exit_code=%s\n' "$rc"
+        printf 'result=%s\n' "$result"
+        printf 'hostname=%s\n' "$(hostname 2>/dev/null || echo unknown)"
+        printf 'kernel=%s\n' "$(uname -r 2>/dev/null || echo unknown)"
+        printf 'distro=%s\n' "${PRETTY_NAME:-unknown}"
+        printf 'log=%s\n' "$LOG_FILE"
+        printf 'openssh_server_version=%s\n' "$(dpkg-query -W -f='${Version}' openssh-server 2>/dev/null || true)"
+        printf 'allow_root_password=%s\n' "$ALLOW_ROOT_PASSWORD"
+        printf 'log_dir=%s\n' "$(dirname "$LOG_FILE")"
+    } >"$RESULT_FILE" 2>/dev/null || true
+}
+
+finish() {
+    local rc=$?
+    trap - EXIT
+    printf '[ssh-install] finished %s (exit=%d)\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$rc"
+    write_result "$rc"
+    exit "$rc"
+}
+
+setup_logging
+trap finish EXIT
+log "started $LOG_STARTED_UTC pid=$$"
+if [[ -n "$LOG_FILE" ]]; then
+    log "log: $LOG_FILE"
+fi
 
 [[ -r /etc/os-release ]] || die "cannot read /etc/os-release"
 # shellcheck disable=SC1091
