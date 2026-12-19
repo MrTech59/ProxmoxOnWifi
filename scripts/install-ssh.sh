@@ -68,6 +68,8 @@ done
 LOG_FILE=""
 RESULT_FILE=""
 LOG_STARTED_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+# Filename-safe timestamp (no colons: FAT32/host filesystems may reject ':').
+LOG_STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 
 setup_logging() {
     local dir candidate
@@ -84,8 +86,11 @@ setup_logging() {
            touch "$candidate/.pwe-write-test.$$" 2>/dev/null; then
             rm -f "$candidate/.pwe-write-test.$$" 2>/dev/null || true
             dir=$(cd "$candidate" && pwd) || continue
-            LOG_FILE="$dir/pwe-ssh-install-$LOG_STARTED_UTC-$$.log"
+            LOG_FILE="$dir/pwe-ssh-install-$LOG_STAMP-$$.log"
             RESULT_FILE="$dir/pwe-ssh-install-result.txt"
+            if ! : >"$LOG_FILE" 2>/dev/null; then
+                continue
+            fi
             if command -v tee >/dev/null 2>&1; then
                 exec > >(tee -a "$LOG_FILE") 2>&1
             else
@@ -122,8 +127,8 @@ write_result() {
 finish() {
     local rc=$?
     trap - EXIT
-    printf '[ssh-install] finished %s (exit=%d)\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$rc"
-    write_result "$rc"
+    printf '[ssh-install] finished %s (exit=%d)\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$rc" || true
+    write_result "$rc" || true
     exit "$rc"
 }
 

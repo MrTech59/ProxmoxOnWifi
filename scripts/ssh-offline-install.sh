@@ -64,6 +64,8 @@ BUNDLE_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 LOG_FILE=""
 RESULT_FILE=""
 LOG_STARTED_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+# Filename-safe timestamp (no colons: FAT32 USB sticks reject ':' in names).
+LOG_STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 
 setup_logging() {
     local dir candidate
@@ -82,8 +84,11 @@ setup_logging() {
                 LOG_FILE="$dir/pwe-ssh-offline-install.log"
                 RESULT_FILE="$dir/pwe-ssh-offline-install-result.txt"
             else
-                LOG_FILE="$dir/install-$LOG_STARTED_UTC-$$.log"
+                LOG_FILE="$dir/install-$LOG_STAMP-$$.log"
                 RESULT_FILE="$dir/install-result.txt"
+            fi
+            if ! : >"$LOG_FILE" 2>/dev/null; then
+                continue
             fi
             if command -v tee >/dev/null 2>&1; then
                 # Transcript goes to both the terminal and the log file.
@@ -122,8 +127,8 @@ write_result() {
 finish() {
     local rc=$?
     trap - EXIT
-    printf '[ssh-offline] finished %s (exit=%d)\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$rc"
-    write_result "$rc"
+    printf '[ssh-offline] finished %s (exit=%d)\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$rc" || true
+    write_result "$rc" || true
     exit "$rc"
 }
 
