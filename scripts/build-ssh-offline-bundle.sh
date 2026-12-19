@@ -177,7 +177,9 @@ When the bundle directory is writable, each run writes:
 
 If the bundle is read-only, logs fall back to
 \`/var/log/pwe-ssh-offline-install.log\` and
-\`/var/log/pwe-ssh-offline-install-result.txt\`. Use \`--log-dir DIR\` to override.
+\`/var/log/pwe-ssh-offline-install-result.txt\`. When run as root, a last-run copy
+is also written there even if the USB bundle was writable. Logs are synced
+before exit. Use \`--log-dir DIR\` to override the primary log directory.
 EOF
 
 (

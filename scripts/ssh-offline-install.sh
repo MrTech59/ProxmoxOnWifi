@@ -63,6 +63,7 @@ done
 BUNDLE_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 LOG_FILE=""
 RESULT_FILE=""
+HOST_COPY=0
 LOG_STARTED_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 # Filename-safe timestamp (no colons: FAT32 USB sticks reject ':' in names).
 LOG_STAMP=$(date -u +%Y%m%dT%H%M%SZ)
@@ -86,6 +87,9 @@ setup_logging() {
             else
                 LOG_FILE="$dir/install-$LOG_STAMP-$$.log"
                 RESULT_FILE="$dir/install-result.txt"
+                if [[ "$EUID" -eq 0 ]]; then
+                    HOST_COPY=1
+                fi
             fi
             if ! : >"$LOG_FILE" 2>/dev/null; then
                 continue
@@ -129,6 +133,16 @@ finish() {
     trap - EXIT
     printf '[ssh-offline] finished %s (exit=%d)\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$rc" || true
     write_result "$rc" || true
+    # Flush the USB log/result so an unclean removal does not lose them.
+    if [[ -n "$LOG_FILE" ]]; then
+        sync "$LOG_FILE" "$RESULT_FILE" 2>/dev/null || sync 2>/dev/null || true
+    fi
+    # Keep a last-run copy on the host too, even when logging to USB.
+    if [[ "$HOST_COPY" == 1 && -n "$LOG_FILE" ]]; then
+        cp -f "$LOG_FILE" /var/log/pwe-ssh-offline-install.log 2>/dev/null || true
+        cp -f "$RESULT_FILE" /var/log/pwe-ssh-offline-install-result.txt 2>/dev/null || true
+        sync /var/log/pwe-ssh-offline-install.log /var/log/pwe-ssh-offline-install-result.txt 2>/dev/null || true
+    fi
     exit "$rc"
 }
 
