@@ -38,7 +38,8 @@ Workflows:
   proxmox  Proxmox VE host bundle (implemented; runs inside Debian 13 WSL2).
            Requires Windows 10 2004+ or Windows 11 with WSL2 and a Debian 13
            (trixie) distribution installed (elevated PowerShell: wsl --install -d Debian).
-  distro   Normal Linux distro bundle (not implemented yet in this phase).
+  distro   Normal Linux distro bundle (Tier 1 Debian/Ubuntu; runs on the target
+           Linux host, not on Windows).
 
 Options:
   --target MODE  Workflow: proxmox (default) or distro (not implemented yet)
@@ -75,7 +76,7 @@ function Prompt-Target {
     Write-Host "Proxmox Wi-Fi Edition - build workflow"
     Write-Host "What are you building for?"
     Write-Host "  1) Proxmox VE host bundle (existing pinned workflow) [default]"
-    Write-Host "  2) Normal Linux distro bundle (not implemented yet)"
+    Write-Host "  2) Normal Linux distro bundle (Tier 1 Debian/Ubuntu; run on target host)"
     while ($true) {
         $choice = Read-Host "Select [1/2] (default 1)"
         if ([string]::IsNullOrWhiteSpace($choice)) {
@@ -231,7 +232,7 @@ if ($targetRaw) {
 }
 
 if ($target -eq 'distro') {
-    [Console]::Error.WriteLine("build-locally.ps1: error: normal Linux distro workflow is not implemented yet (Phase 1 adds only the workflow selector/front door); use --target proxmox for the existing Proxmox VE workflow")
+    [Console]::Error.WriteLine("build-locally.ps1: error: the normal Linux distro workflow must run on the target Debian/Ubuntu host with its kernel headers and APT sources; run: bash bundle/build-locally.sh --target distro there. This Windows wrapper supports the Proxmox VE workflow (--target proxmox).")
     exit 1
 }
 

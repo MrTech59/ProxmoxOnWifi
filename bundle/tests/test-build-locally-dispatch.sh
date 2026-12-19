@@ -109,11 +109,14 @@ else
     printf 'SKIP - interactive prompt PTY tests (util-linux script not available)\n'
 fi
 
-# --- real repository front door and Phase 1 stub --------------------------
-out=$(bash "$FRONT" --target distro --work "$TMP/real-work" </dev/null 2>&1)
+# --- real repository front door and mode scripts ----------------------------
+out=$(bash "$FRONT" --target distro --bogus-option </dev/null 2>&1)
 rc=$?
-check "real distro target reports not implemented and fails" '[[ "$rc" -ne 0 && "$out" == *"normal Linux distro workflow is not implemented yet"* ]]'
-check "distro stub creates no work directory" '[[ ! -e "$TMP/real-work" ]]'
+check "real distro dispatch reaches mode-distro argument validation" '[[ "$rc" -ne 0 && "$out" == *"unknown option"* ]]'
+check "mode-distro argument failure creates no work directory" '[[ ! -e /var/tmp/pwe-distro-build ]]'
+out=$(bash "$BUNDLE_DIR/lib/mode-distro.sh" --help </dev/null 2>&1)
+rc=$?
+check "mode-distro standalone --help works" '[[ "$rc" -eq 0 && "$out" == *"Normal Linux distro"* && "$out" == *"--headers DIR"* ]]'
 
 out=$(bash "$FRONT" --target proxmox --work </dev/null 2>&1)
 rc=$?

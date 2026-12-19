@@ -5,8 +5,8 @@
 #   proxmox  Proxmox VE host bundle (existing pinned Debian 13 workflow).
 #            Downloads only from deb.debian.org, security.debian.org and
 #            download.proxmox.com; compiles the Broadcom wl driver locally.
-#   distro   Normal Linux distro bundle. Front-door stub only in Phase 1; the
-#            normal-distro build workflow is not implemented yet.
+#   distro   Normal Linux distro bundle (Tier 1 Debian/Ubuntu). Run this on the
+#            target Linux host with its kernel headers/APT sources installed.
 #
 # Interactive runs without --target/PWE_TARGET prompt for the workflow before
 # any validation, download or cache write. Non-interactive runs default to
@@ -19,7 +19,7 @@
 # Usage:
 #   bash bundle/build-locally.sh [--target proxmox|distro] [options]
 # Options:
-#   --target MODE   Workflow: proxmox (default) or distro (not implemented yet)
+#   --target MODE   Workflow: proxmox (default) or distro (Tier 1 Debian/Ubuntu)
 #   --work DIR      Proxmox mode scratch/cache root (default: /var/tmp/pwe-local-bundle)
 #   --out DIR       Proxmox mode output directory for the zip (default: <repo>/dist)
 #   --help          Show this help
@@ -45,7 +45,7 @@ prompt_target() {
     printf '\nProxmox Wi-Fi Edition - build workflow\n' >&2
     printf 'What are you building for?\n' >&2
     printf '  1) Proxmox VE host bundle (existing pinned workflow) [default]\n' >&2
-    printf '  2) Normal Linux distro bundle (not implemented yet)\n' >&2
+    printf '  2) Normal Linux distro bundle (Tier 1 Debian/Ubuntu; run on target host)\n' >&2
     while :; do
         printf 'Select [1/2] (default 1): ' >&2
         if ! IFS= read -r choice; then

@@ -32,13 +32,30 @@ Select [1/2] (default 1):
   # output:         dist/pwe-wifi-bundle-pve9.3-1-7.0.14-30-pve.zip (+ .sha256)
   ```
 
-- **Normal Linux distro workflow** — Phase 1 front-door stub only. Selecting
-  option 2 or `--target distro` prints a not-implemented message and exits
-  non-zero without downloads or filesystem changes. The distro builder lands in
-  a later phase. Phase 2 feasibility results and the support matrix (Debian 13
-  / Ubuntu 24.04 / Ubuntu 26.04 compile unpatched; Fedora 45 / Arch 7.3.9 need
-  the `strscpy` compatibility patch and GCC 16+) are in
+- **Normal Linux distro workflow (Phase 3, Tier 1 Debian/Ubuntu)** — run on
+  the target Debian/Ubuntu host with matching kernel headers installed and
+  official APT sources configured:
+
+  ```bash
+  bash bundle/build-locally.sh --target distro
+  # optional: --headers DIR (default /lib/modules/$(uname -r)/build)
+  # output: dist/pwe-wifi-distro-<id>-<version>-<amd64>-<kernel>.zip (+ .sha256)
+  ```
+
+  It detects `/etc/os-release`, verifies x86_64/`amd64`, checks kernel headers
+  + `CONFIG_CFG80211`, requires GCC 16+ for Linux 7.3+ headers, fetches the
+  pinned official Debian non-free `broadcom-sta` source, applies the
+  normal-distro `strscpy` compatibility patch, builds/verifies `wl.ko` and a
+  local driver `.deb`, downloads the runtime userspace package closure from
+  the configured distro APT sources (`wpasupplicant`, `iw`, `rfkill`,
+  `wireless-regdb`, `isc-dhcp-client`, `iputils-ping` + dependencies), and
+  packs an offline bundle with `install.sh`, NetworkManager/netplan/ifupdown
+  adapters, recovery/verify units and USB logging. It does **not** configure
+  Proxmox bridges or guest NAT. See `docs/normal-distro-mode.md` and
   `docs/normal-distro-feasibility.md`.
+
+  Fedora 45 / Arch rolling feasibility (GCC 16 + `strscpy` patch + pahole) is
+  proven in Phase 2; their package/network adapters are Phase 4.
 
 For automation, pass `--target proxmox|distro` or set `PWE_TARGET`.
 Non-interactive runs without either default to `proxmox` with a notice,
@@ -59,9 +76,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File bundle\build-locally.ps1
 ```
 
 Interactive wrapper runs prompt for the workflow (Proxmox or normal Linux
-distro) before probing WSL; selecting the normal distro prints a not-implemented
-message and exits without touching WSL or the repo. Non-interactive runs default
-to `proxmox`; pass `--target proxmox` or `PWE_TARGET=proxmox` for scripts.
+distro) before probing WSL. Proxmox runs through WSL2; normal Linux distro
+builds must run on the target Debian/Ubuntu host itself (kernel headers/APT
+closure), so selecting it on Windows prints that instruction and exits without
+touching WSL or the repo. Non-interactive runs default to `proxmox`; pass
+`--target proxmox` or `PWE_TARGET=proxmox` for scripts.
 
 Proxmox mode requires Windows 10 2004+ or Windows 11 with WSL2 and a **Debian 13
 (trixie)** WSL distribution. If it is missing, run from an elevated PowerShell

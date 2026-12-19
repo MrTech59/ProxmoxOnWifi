@@ -14,6 +14,10 @@ echo "ok   bash -n passed for $count shell scripts"
 
 TESTS=(
     "bundle/tests/test-build-locally-dispatch.sh"
+    "bundle/tests/test-build-wifi-distro-bundle.sh"
+    "bundle/tests/test-install-wifi-distro.sh"
+    "drivers/broadcom-wl/tests/test-package-distro-deb.sh"
+    "distro-net/tests/test-distro-net.sh"
     "iso/tests/test-wifi-payload.sh"
     "iso/tests/test-unconfigured-dhcp.sh"
     "iso/tests/test-build-wifi-iso.sh"
