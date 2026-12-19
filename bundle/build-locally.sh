@@ -1,43 +1,37 @@
 #!/usr/bin/env bash
-# Build the complete offline Wi-Fi host bundle locally from official sources.
+# Build the Wi-Fi bundle locally from official sources.
 #
-# Downloads pinned artifacts ONLY from official upstream hosts:
-#   - https://deb.debian.org        (Debian main + non-free broadcom-sta)
-#   - https://security.debian.org   (Debian security)
-#   - https://download.proxmox.com  (Proxmox kernel headers)
-# Every download is SHA-256/size verified, the Broadcom wl driver is compiled
-# locally against the pinned Proxmox headers, then the payload, prerequisite
-# packages and install.zip are assembled. No binaries are stored in Git.
+# Workflows:
+#   proxmox  Proxmox VE host bundle (existing pinned Debian 13 workflow).
+#            Downloads only from deb.debian.org, security.debian.org and
+#            download.proxmox.com; compiles the Broadcom wl driver locally.
+#   distro   Normal Linux distro bundle. Front-door stub only in Phase 1; the
+#            normal-distro build workflow is not implemented yet.
 #
-# Legal notice: Debian's broadcom-sta-dkms package and its embedded Broadcom
-# firmware are non-free (Broadcom Software License Agreement). This script only
-# fetches Debian's official package and builds it locally for a Broadcom
-# device; it grants no rights to redistribute the compiled driver or bundle.
-# Do not commit or publish the generated artifacts.
+# Interactive runs without --target/PWE_TARGET prompt for the workflow before
+# any validation, download or cache write. Non-interactive runs default to
+# proxmox to preserve existing automation.
 #
-# Requirements: Debian 13 (or WSL2 Debian 13) with curl, ca-certificates,
-# build-essential, bc, dpkg-dev, kmod, binutils, jq, perl, zip, unzip.
-# The driver build directory is fixed at /var/tmp/pwe-wlbuild because the
-# manifest pins the reproducible wl.ko/.deb hashes built from that path.
-#
-# Output (git-ignored): dist/pwe-wifi-bundle-pve<release>-<kernel>.zip (+ .sha256)
+# Legal notice: broadcom-sta and embedded Broadcom firmware are non-free
+# (Broadcom Software License Agreement); do not commit or publish built
+# artifacts (wl.ko, .deb, zip or ISO).
 #
 # Usage:
-#   bash bundle/build-locally.sh [options]
+#   bash bundle/build-locally.sh [--target proxmox|distro] [options]
 # Options:
-#   --work DIR   Scratch/cache root (default: /var/tmp/pwe-local-bundle)
-#   --out DIR    Output directory for the zip (default: <repo>/dist)
-#   --help       Show this help
+#   --target MODE   Workflow: proxmox (default) or distro (not implemented yet)
+#   --work DIR      Proxmox mode scratch/cache root (default: /var/tmp/pwe-local-bundle)
+#   --out DIR       Proxmox mode output directory for the zip (default: <repo>/dist)
+#   --help          Show this help
+# Environment:
+#   PWE_TARGET      Default workflow when --target is omitted (proxmox|distro)
 
 set -Eeuo pipefail
 umask 022
 
 BUNDLE_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-REPO_ROOT=$(cd -- "$BUNDLE_DIR/.." && pwd)
-
-WORK=/var/tmp/pwe-local-bundle
-OUT_DIR="$REPO_ROOT/dist"
-DRIVER_WORK=/var/tmp/pwe-wlbuild
+MODE_PROXMOX="$BUNDLE_DIR/lib/mode-proxmox.sh"
+MODE_DISTRO="$BUNDLE_DIR/lib/mode-distro.sh"
 
 log() { printf 'build-locally: %s\n' "$*" >&2; }
 die() { printf 'build-locally: error: %s\n' "$*" >&2; exit 1; }
@@ -46,137 +40,81 @@ usage() {
     sed -n '2,/^$/p' "$0"
 }
 
-is_official_url() { # <url>
-    case "$1" in
-        https://deb.debian.org/*|https://security.debian.org/*|https://download.proxmox.com/*) return 0 ;;
-        *) return 1 ;;
+prompt_target() {
+    local choice
+    printf '\nProxmox Wi-Fi Edition - build workflow\n' >&2
+    printf 'What are you building for?\n' >&2
+    printf '  1) Proxmox VE host bundle (existing pinned workflow) [default]\n' >&2
+    printf '  2) Normal Linux distro bundle (not implemented yet)\n' >&2
+    while :; do
+        printf 'Select [1/2] (default 1): ' >&2
+        if ! IFS= read -r choice; then
+            printf '\n' >&2
+            die "no selection made (use --target proxmox|distro)"
+        fi
+        case "${choice,,}" in
+            ''|1|proxmox|p) printf 'proxmox\n'; return 0 ;;
+            2|distro|normal|linux|n) printf 'distro\n'; return 0 ;;
+            *) printf 'Invalid selection %q; enter 1 or 2.\n' "$choice" >&2 ;;
+        esac
+    done
+}
+
+normalize_target() {
+    local raw=$1
+    case "${raw,,}" in
+        proxmox) printf 'proxmox\n' ;;
+        distro) printf 'distro\n' ;;
+        *) die "invalid target '$raw' (expected proxmox or distro)" ;;
     esac
 }
 
-require_official_url() { # <url> <label>
-    is_official_url "$1" \
-        || die "refusing non-official source URL for $2: $1 (official hosts: deb.debian.org, security.debian.org, download.proxmox.com)"
-}
-
+TARGET_RAW=${PWE_TARGET:-}
+REMAINING_ARGS=()
 while (($#)); do
     case "$1" in
-        --work) [[ $# -ge 2 ]] || die "--work needs a directory"; WORK=$2; shift 2 ;;
-        --out) [[ $# -ge 2 ]] || die "--out needs a directory"; OUT_DIR=$2; shift 2 ;;
-        --help|-h) usage; exit 0 ;;
-        *) die "unknown option '$1' (use --help)" ;;
+        --target)
+            [[ $# -ge 2 ]] || die "--target needs a value (proxmox|distro)"
+            TARGET_RAW=$2
+            shift 2
+            ;;
+        --target=*)
+            TARGET_RAW=${1#--target=}
+            [[ -n "$TARGET_RAW" ]] || die "--target needs a value (proxmox|distro)"
+            shift
+            ;;
+        --help|-h)
+            usage
+            exit 0
+            ;;
+        *)
+            REMAINING_ARGS+=("$1")
+            shift
+            ;;
     esac
 done
 
-for tool in curl sha256sum md5sum sha1sum dpkg-deb make gcc bc nproc nm tar jq perl \
-    zip unzip stat find sort xargs realpath awk sed grep; do
-    command -v "$tool" >/dev/null 2>&1 || die "required tool not found: $tool (install it from your Debian/Ubuntu archive first)"
-done
-command -v modinfo >/dev/null 2>&1 || [[ -x /usr/sbin/modinfo ]] \
-    || die "required tool not found: modinfo (install kmod)"
-
-MANIFEST_FILE="$REPO_ROOT/drivers/wifi-driver-manifest.json"
-EXTRA_TSV="$BUNDLE_DIR/extra-packages.tsv"
-BUILD_WL="$REPO_ROOT/drivers/broadcom-wl/build-wl.sh"
-BUILD_PAYLOAD="$REPO_ROOT/iso/build-wifi-payload.sh"
-BUILD_BUNDLE="$BUNDLE_DIR/build-wifi-bundle.sh"
-for f in "$MANIFEST_FILE" "$EXTRA_TSV" "$BUILD_WL" "$BUILD_PAYLOAD" "$BUILD_BUNDLE"; do
-    [[ -f "$f" ]] || die "required repository file missing: $f"
-done
-
-WORK=$(realpath -m "$WORK")
-OUT_DIR=$(realpath -m "$OUT_DIR")
-[[ "$WORK" != "/" && "$OUT_DIR" != "/" ]] || die "unsafe work/out directory"
-[[ "$WORK" != "$REPO_ROOT" && "$OUT_DIR" != "$REPO_ROOT" ]] \
-    || die "refusing to use the repository root as work/out directory"
-[[ "$DRIVER_WORK" == "/var/tmp/pwe-wlbuild" ]] \
-    || die "driver work dir must be /var/tmp/pwe-wlbuild for the pinned reproducible hashes"
-
-validate_sources() {
-    local urls url name _ver _fn _sha _size
-    log "validating pinned sources (official Debian/Proxmox hosts only)"
-    jq -e '
-        .schema == "pwe-wifi-driver-manifest/v1" and
-        (.proxmox.kernel.headers_package.url | type == "string") and
-        (.packages.target_pool_add | type == "array" and length > 0)
-    ' "$MANIFEST_FILE" >/dev/null || die "invalid driver manifest: $MANIFEST_FILE"
-    urls=$(jq -r '.. | strings | select(test("^[A-Za-z][A-Za-z0-9+.-]*://"))' "$MANIFEST_FILE") \
-        || die "cannot read URLs from manifest"
-    while IFS= read -r url; do
-        [[ -n "$url" ]] || continue
-        require_official_url "$url" "manifest URL"
-    done <<< "$urls"
-    while IFS=$'\t' read -r name _ver _fn url _sha _size; do
-        case "$name" in ''|'#'*) continue ;; esac
-        require_official_url "$url" "extra package $name"
-    done < "$EXTRA_TSV"
-}
-
-fetch_official_pinned() { # <url> <filename> <sha256> <size> <dest-dir> <label>
-    local url=$1 filename=$2 sha=$3 size=$4 dest_dir=$5 label=$6 dest tmp
-    require_official_url "$url" "$label"
-    dest="$dest_dir/$filename"
-    if [[ -f "$dest" && "$(sha256sum "$dest" | awk '{print $1}')" == "$sha" \
-        && "$(stat -c %s "$dest")" == "$size" ]]; then
-        log "cached $label verified: $dest"
-        return 0
+if [[ -n "$TARGET_RAW" ]]; then
+    TARGET=$(normalize_target "$TARGET_RAW")
+else
+    if [[ -t 0 ]]; then
+        TARGET=$(prompt_target)
+    else
+        log "no --target/PWE_TARGET and stdin is not a terminal; defaulting to proxmox"
+        TARGET=proxmox
     fi
-    tmp="$dest.tmp.$$"
-    log "fetching $label from official source: $url"
-    curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 -o "$tmp" "$url" \
-        || { rm -f "$tmp"; die "download failed for $label: $url"; }
-    [[ "$(sha256sum "$tmp" | awk '{print $1}')" == "$sha" && "$(stat -c %s "$tmp")" == "$size" ]] \
-        || { rm -f "$tmp"; die "downloaded $label failed SHA-256/size verification"; }
-    mv -f "$tmp" "$dest"
-    log "verified $label: $dest"
-}
+fi
 
-prepare_official_pool() {
-    local pool_dir=$1 name _ver filename url sha size pool_count=0
-    mkdir -p "$pool_dir"
-    while IFS=$'\t' read -r name _ver filename url sha size; do
-        case "$name" in ''|'#'*) continue ;; esac
-        case "$name" in
-            libnl-3-200|libnl-route-3-200)
-                fetch_official_pinned "$url" "$filename" "$sha" "$size" "$pool_dir" "official pool package $name"
-                pool_count=$((pool_count + 1))
-                ;;
-        esac
-    done < "$EXTRA_TSV"
-    [[ "$pool_count" -eq 2 ]] \
-        || die "expected libnl-3-200 and libnl-route-3-200 in bundle/extra-packages.tsv (found $pool_count)"
-}
-
-validate_sources
-mkdir -p "$WORK"
-POOL_DIR="$WORK/official-pool"
-PAYLOAD_WORK="$WORK/payload-work"
-PAYLOAD_OUT="$WORK/payload"
-PAYLOAD_CACHE="$WORK/payload-cache"
-EXTRA_CACHE="$WORK/extra-cache"
-BUNDLE_WORK="$WORK/bundle-work"
-
-log "official sources only: deb.debian.org, security.debian.org, download.proxmox.com"
-log "notice: broadcom-sta/firmware are proprietary (Broadcom SLA); built locally only, do not redistribute artifacts"
-
-prepare_official_pool "$POOL_DIR"
-
-log "building Broadcom wl locally against pinned Proxmox headers"
-env WORK="$DRIVER_WORK" bash "$BUILD_WL"
-
-log "building payload from pinned official packages"
-bash "$BUILD_PAYLOAD" \
-    --manifest "$MANIFEST_FILE" \
-    --work "$PAYLOAD_WORK" \
-    --out "$PAYLOAD_OUT" \
-    --debs-cache "$PAYLOAD_CACHE" \
-    --driver-work "$DRIVER_WORK" \
-    --pool-dir "$POOL_DIR"
-
-log "building host bundle zip"
-bash "$BUILD_BUNDLE" \
-    --payload "$PAYLOAD_OUT" \
-    --out "$OUT_DIR" \
-    --extra-cache "$EXTRA_CACHE" \
-    --work "$BUNDLE_WORK"
-
-log "done: artifacts in $OUT_DIR (git-ignored; do not publish non-free outputs)"
+case "$TARGET" in
+    proxmox)
+        [[ -f "$MODE_PROXMOX" ]] || die "Proxmox workflow script missing: $MODE_PROXMOX"
+        exec bash "$MODE_PROXMOX" ${REMAINING_ARGS[@]+"${REMAINING_ARGS[@]}"}
+        ;;
+    distro)
+        [[ -f "$MODE_DISTRO" ]] || die "normal-distro workflow script missing: $MODE_DISTRO"
+        exec bash "$MODE_DISTRO" ${REMAINING_ARGS[@]+"${REMAINING_ARGS[@]}"}
+        ;;
+    *)
+        die "internal error: resolved unknown target '$TARGET'"
+        ;;
+esac

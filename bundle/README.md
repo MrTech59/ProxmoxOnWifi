@@ -7,18 +7,40 @@ internet access on the target are needed: the bundle carries `wl.ko`, all
 packages, userspace tools, regulatory data, and the host/guest networking
 scripts.
 
-## Build the zip locally (official sources only)
+## Build locally (official sources only)
 
-No compiled driver, `.deb` or zip is stored in Git. Rebuild the bundle on a
-Debian 13 host (or WSL2 Debian 13) with `curl ca-certificates build-essential
-bc dpkg-dev kmod binutils jq perl zip unzip`:
+No compiled driver, `.deb` or zip is stored in Git. `bundle/build-locally.sh`
+is the workflow front door. Interactive runs ask which target to build before
+any validation, download or cache write:
 
-```bash
-bash bundle/build-locally.sh
-# scratch/caches: /var/tmp/pwe-local-bundle
-# driver build:   /var/tmp/pwe-wlbuild (fixed so pinned reproducible hashes match)
-# output:         dist/pwe-wifi-bundle-pve9.3-1-7.0.14-30-pve.zip (+ .sha256)
+```text
+Proxmox Wi-Fi Edition - build workflow
+What are you building for?
+  1) Proxmox VE host bundle (existing pinned workflow) [default]
+  2) Normal Linux distro bundle (not implemented yet)
+Select [1/2] (default 1):
 ```
+
+- **Proxmox workflow** — existing pinned Debian 13 + Proxmox headers flow,
+  implemented and verified. Build on Debian 13 (or WSL2 Debian 13) with
+  `curl ca-certificates build-essential bc dpkg-dev kmod binutils jq perl zip unzip`:
+
+  ```bash
+  bash bundle/build-locally.sh --target proxmox
+  # scratch/caches: /var/tmp/pwe-local-bundle
+  # driver build:   /var/tmp/pwe-wlbuild (fixed so pinned reproducible hashes match)
+  # output:         dist/pwe-wifi-bundle-pve9.3-1-7.0.14-30-pve.zip (+ .sha256)
+  ```
+
+- **Normal Linux distro workflow** — Phase 1 front-door stub only. Selecting
+  option 2 or `--target distro` prints a not-implemented message and exits
+  non-zero without downloads or filesystem changes. The distro builder lands in
+  a later phase.
+
+For automation, pass `--target proxmox|distro` or set `PWE_TARGET`.
+Non-interactive runs without either default to `proxmox` with a notice,
+preserving existing scripts. `--target` is consumed by the front door and not
+forwarded to the mode script.
 
 ### Windows (WSL2 wrapper)
 
@@ -33,8 +55,13 @@ bundle\build-locally.cmd
 powershell -NoProfile -ExecutionPolicy Bypass -File bundle\build-locally.ps1
 ```
 
-Requires Windows 10 2004+ or Windows 11 with WSL2 and a **Debian 13 (trixie)**
-WSL distribution. If it is missing, run from an elevated PowerShell
+Interactive wrapper runs prompt for the workflow (Proxmox or normal Linux
+distro) before probing WSL; selecting the normal distro prints a not-implemented
+message and exits without touching WSL or the repo. Non-interactive runs default
+to `proxmox`; pass `--target proxmox` or `PWE_TARGET=proxmox` for scripts.
+
+Proxmox mode requires Windows 10 2004+ or Windows 11 with WSL2 and a **Debian 13
+(trixie)** WSL distribution. If it is missing, run from an elevated PowerShell
 `wsl --install -d Debian`, reboot if prompted, then rerun the wrapper. The
 wrapper:
 

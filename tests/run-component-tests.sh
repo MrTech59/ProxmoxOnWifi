@@ -13,6 +13,7 @@ done < <(find "$ROOT_DIR" -path "$ROOT_DIR/.git" -prune -o -type f -name '*.sh' 
 echo "ok   bash -n passed for $count shell scripts"
 
 TESTS=(
+    "bundle/tests/test-build-locally-dispatch.sh"
     "iso/tests/test-wifi-payload.sh"
     "iso/tests/test-unconfigured-dhcp.sh"
     "iso/tests/test-build-wifi-iso.sh"

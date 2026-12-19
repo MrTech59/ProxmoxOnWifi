@@ -1,21 +1,24 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-Build the offline Proxmox Wi-Fi bundle on Windows through WSL2 Debian 13.
+Build the Proxmox Wi-Fi bundle on Windows through WSL2 Debian 13.
 
 .DESCRIPTION
-Windows wrapper for bundle/build-locally.sh. Native Windows cannot compile the
-Linux kernel module (wl.ko), so this script finds a Debian 13 WSL distribution,
-installs the required Debian build packages if needed, converts Windows paths,
-and runs the official-source build script inside WSL.
+Windows front door for bundle/build-locally.sh. Interactive runs prompt for the
+workflow (Proxmox VE host bundle or normal Linux distro bundle) before any WSL
+probe, package install or build step. In this phase only the Proxmox workflow
+is implemented; selecting the normal distro workflow reports that it is not
+implemented yet and exits without touching WSL or the repository.
 
-The build downloads only from official Debian/Proxmox hosts (deb.debian.org,
-security.debian.org, download.proxmox.com) and writes the git-ignored zip to
-the repository's dist directory by default.
+For the Proxmox workflow native Windows cannot compile the Linux kernel module
+(wl.ko), so this script finds a Debian 13 WSL distribution, installs the
+required Debian build packages if needed, converts Windows paths, and runs the
+official-source build script inside WSL.
 
 Environment:
-  PWE_WSL_DISTRO  Use this WSL distribution instead of auto-detecting Debian 13
-  PWE_NO_PAUSE    In build-locally.cmd: set to 1 to skip the end pause
+  PWE_TARGET       proxmox|distro default workflow when --target is omitted
+  PWE_WSL_DISTRO   WSL distribution to use instead of auto-detecting Debian 13
+  PWE_NO_PAUSE     In build-locally.cmd: set to 1 to skip the end pause
 #>
 # Native wsl.exe may print harmless stderr warnings (for example systemd user
 # session notices) while succeeding; keep native stderr from terminating the
@@ -24,20 +27,28 @@ $ErrorActionPreference = 'Continue'
 
 function Show-Usage {
     $usage = @'
-Usage: build-locally.cmd [--work DIR] [--out DIR] [--help]
+Usage: build-locally.cmd [--target proxmox|distro] [--work DIR] [--out DIR] [--help]
        powershell -NoProfile -ExecutionPolicy Bypass -File bundle\build-locally.ps1 [options]
 
-Runs bundle/build-locally.sh inside a Debian 13 WSL2 distribution.
-Requires Windows 10 2004+ or Windows 11 with WSL2 and a Debian 13 (trixie)
-distribution installed (install from an elevated PowerShell: wsl --install -d Debian).
+Builds the Wi-Fi bundle. Interactive runs without --target/PWE_TARGET prompt for
+the workflow before any WSL probe, package install or build step. Non-interactive
+runs default to proxmox to preserve existing automation.
+
+Workflows:
+  proxmox  Proxmox VE host bundle (implemented; runs inside Debian 13 WSL2).
+           Requires Windows 10 2004+ or Windows 11 with WSL2 and a Debian 13
+           (trixie) distribution installed (elevated PowerShell: wsl --install -d Debian).
+  distro   Normal Linux distro bundle (not implemented yet in this phase).
 
 Options:
-  --work DIR   Scratch/cache root in WSL (default: /var/tmp/pwe-local-bundle)
-  --out DIR    Output directory for the zip (default: <repo>\dist)
-  --help       Show this help
+  --target MODE  Workflow: proxmox (default) or distro (not implemented yet)
+  --work DIR     Proxmox mode scratch/cache root in WSL (default: /var/tmp/pwe-local-bundle)
+  --out DIR      Proxmox mode output directory (default: <repo>\dist)
+  --help         Show this help
 
 Windows paths passed to --work or --out are translated for WSL automatically.
 Environment:
+  PWE_TARGET      Default workflow when --target is omitted (proxmox|distro)
   PWE_WSL_DISTRO  WSL distribution to use instead of auto-detecting Debian 13
   PWE_NO_PAUSE    .cmd only: set to 1 to skip pause at the end
 '@
@@ -48,6 +59,40 @@ function Fail {
     param([string]$Message)
     [Console]::Error.WriteLine("build-locally.ps1: error: $Message")
     exit 1
+}
+
+function Normalize-Target {
+    param([string]$Value)
+    switch ($Value.Trim().ToLowerInvariant()) {
+        'proxmox' { return 'proxmox' }
+        'distro' { return 'distro' }
+        default { Fail "invalid target '$Value' (expected proxmox or distro)" }
+    }
+}
+
+function Prompt-Target {
+    Write-Host ""
+    Write-Host "Proxmox Wi-Fi Edition - build workflow"
+    Write-Host "What are you building for?"
+    Write-Host "  1) Proxmox VE host bundle (existing pinned workflow) [default]"
+    Write-Host "  2) Normal Linux distro bundle (not implemented yet)"
+    while ($true) {
+        $choice = Read-Host "Select [1/2] (default 1)"
+        if ([string]::IsNullOrWhiteSpace($choice)) {
+            return 'proxmox'
+        }
+        switch ($choice.Trim().ToLowerInvariant()) {
+            '1' { return 'proxmox' }
+            'proxmox' { return 'proxmox' }
+            'p' { return 'proxmox' }
+            '2' { return 'distro' }
+            'distro' { return 'distro' }
+            'normal' { return 'distro' }
+            'linux' { return 'distro' }
+            'n' { return 'distro' }
+            default { Write-Host "Invalid selection '$choice'; enter 1 or 2." }
+        }
+    }
 }
 
 function Get-WslDistroNames {
@@ -133,13 +178,61 @@ foreach ($arg in $ScriptArgs) {
         exit 0
     }
 }
+
+# Parse --target and validate option syntax before prompting or touching WSL.
+$targetRaw = $env:PWE_TARGET
+$forwardArgs = @()
 for ($i = 0; $i -lt $ScriptArgs.Count; $i++) {
-    if ($ScriptArgs[$i] -eq '--work' -or $ScriptArgs[$i] -eq '--out') {
+    $arg = $ScriptArgs[$i]
+    if ($arg -eq '--target') {
         if ($i + 1 -ge $ScriptArgs.Count) {
-            Fail "$($ScriptArgs[$i]) needs a directory"
+            Fail "--target needs a value (proxmox|distro)"
         }
+        $targetRaw = $ScriptArgs[$i + 1]
         $i++
+    } elseif ($arg -like '--target=*') {
+        $targetRaw = $arg.Substring(9)
+        if ([string]::IsNullOrWhiteSpace($targetRaw)) {
+            Fail "--target needs a value (proxmox|distro)"
+        }
+    } elseif ($arg -eq '--work' -or $arg -eq '--out') {
+        if ($i + 1 -ge $ScriptArgs.Count) {
+            Fail "$arg needs a directory"
+        }
+        $forwardArgs += $arg
+        $forwardArgs += $ScriptArgs[$i + 1]
+        $i++
+    } else {
+        $forwardArgs += $arg
     }
+}
+
+if ($null -eq $targetRaw) {
+    $targetRaw = ''
+} else {
+    $targetRaw = $targetRaw.Trim()
+}
+
+if ($targetRaw) {
+    $target = Normalize-Target -Value $targetRaw
+} else {
+    $isInteractive = $true
+    try {
+        $isInteractive = -not [Console]::IsInputRedirected
+    } catch {
+        $isInteractive = $false
+    }
+    if ($isInteractive) {
+        $target = Prompt-Target
+    } else {
+        [Console]::Error.WriteLine("build-locally.ps1: no --target/PWE_TARGET and stdin is not a terminal; defaulting to proxmox")
+        $target = 'proxmox'
+    }
+}
+
+if ($target -eq 'distro') {
+    [Console]::Error.WriteLine("build-locally.ps1: error: normal Linux distro workflow is not implemented yet (Phase 1 adds only the workflow selector/front door); use --target proxmox for the existing Proxmox VE workflow")
+    exit 1
 }
 
 if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
@@ -230,15 +323,15 @@ if (-not $depsOk) {
 }
 
 # Translate Windows --work/--out paths and forward all arguments to the bash builder.
-$bashArgs = @()
+$bashArgs = @('--target', $target)
 $outDisplay = Join-Path $repoRoot 'dist'
-for ($i = 0; $i -lt $ScriptArgs.Count; $i++) {
-    $arg = $ScriptArgs[$i]
+for ($i = 0; $i -lt $forwardArgs.Count; $i++) {
+    $arg = $forwardArgs[$i]
     if ($arg -eq '--work' -or $arg -eq '--out') {
-        if ($i + 1 -ge $ScriptArgs.Count) {
+        if ($i + 1 -ge $forwardArgs.Count) {
             Fail "$arg needs a directory"
         }
-        $resolved = Resolve-WindowsPath -Path $ScriptArgs[$i + 1]
+        $resolved = Resolve-WindowsPath -Path $forwardArgs[$i + 1]
         if ($arg -eq '--out') {
             $outDisplay = $resolved
         }
