@@ -3,14 +3,11 @@
 #
 # Downloads openssh-server, openssh-client, and their complete dependency
 # closure for a Debian 13 minbase system using the configured official APT
-# sources, then produces:
+# sources, plus the matching trixie-backports OpenSSH variant from the official
+# Debian pool (for hosts whose openssh-client already comes from backports).
+# It produces:
 #   dist/pwe-ssh-offline-debian-13-<arch>.zip (+ .sha256)
 # The zip contains install.sh, debs/*.deb, manifest.env, README.md, SHA256SUMS.
-#
-# The package list below is the APT-resolved closure for
-#   apt-get install --no-install-recommends openssh-server openssh-client
-# on Debian 13 minbase (amd64). Installing on a normal Debian 13 system skips
-# packages already installed at an equal or newer version.
 #
 # Usage:
 #   bash scripts/build-ssh-offline-bundle.sh
@@ -37,8 +34,9 @@ Options:
   -h, --help   show this help
 
 Uses apt-get download for openssh-server, openssh-client, and the complete
-Debian 13 minbase dependency closure. Output is git-ignored under dist/; do not
-commit the .deb files.
+Debian 13 minbase dependency closure, plus the trixie-backports OpenSSH
+packages downloaded from the official deb.debian.org pool and SHA256-pinned.
+Output is git-ignored under dist/; do not commit the .deb files.
 EOF
 }
 
@@ -58,7 +56,7 @@ done
 [[ "${ID:-}" == debian ]] || die "Debian only (found ${PRETTY_NAME:-${ID:-unknown}})"
 [[ "${VERSION_CODENAME:-}" == trixie ]] || die "this package closure targets Debian 13 trixie (found ${VERSION_CODENAME:-unknown})"
 
-for tool in apt-get dpkg dpkg-deb zip sha256sum find sort xargs stat; do
+for tool in apt-get dpkg dpkg-deb curl zip sha256sum find sort xargs stat awk; do
     command -v "$tool" >/dev/null 2>&1 || die "required tool not found: $tool"
 done
 
@@ -100,6 +98,29 @@ PACKAGES=(
     ucf
 )
 
+# trixie-backports OpenSSH variant (official deb.debian.org pool, SHA256-pinned).
+# Needed when the target already has an openssh-client from backports (for
+# example 1:10.6p2-1~bpo13+1), because it conflicts with the stable
+# openssh-server (openssh-client conflicts with openssh-server << 1:10.3p1-6~).
+BACKPORTS_UPSTREAM="10.6p2"
+BACKPORTS_DEB_VERSION="10.6p2-1~bpo13+1"
+BACKPORTS_SPECS=()
+if [[ "$ARCH" == amd64 ]]; then
+    BACKPORTS_SPECS=(
+        "openssh-client_${BACKPORTS_DEB_VERSION}_amd64.deb|openssh-client_10.6p2-1%7ebpo13%2b1_amd64.deb|ba70f547edadc03d5803fbf08c5b6d4dbabb7da7373ef51d88bf70bcd303edd4"
+        "openssh-common_${BACKPORTS_DEB_VERSION}_amd64.deb|openssh-common_10.6p2-1%7ebpo13%2b1_amd64.deb|d4ce4e43779ff91f88b1af7f49e94275b0180cbdeef384a03fb5ceadd3d0c682"
+        "openssh-server_${BACKPORTS_DEB_VERSION}_amd64.deb|openssh-server_10.6p2-1%7ebpo13%2b1_amd64.deb|da43ad5be15168381ea191eca6dfdc8890d88a22c161bf5836a3d309e9435e6a"
+        "openssh-sftp-server_${BACKPORTS_DEB_VERSION}_amd64.deb|openssh-sftp-server_10.6p2-1%7ebpo13%2b1_amd64.deb|6eaa12d4f66962c2015fd315c244e78fab988214bd8060fe59aa8bd4c6d02d6d"
+    )
+fi
+total_packages=$(( ${#PACKAGES[@]} + ${#BACKPORTS_SPECS[@]} ))
+
+version_family() {
+    local base
+    base=${1#*:}
+    printf '%s\n' "${base%-*}"
+}
+
 mkdir -p "$OUT_DIR" "$WORK_DIR/debs"
 OUT_DIR=$(cd "$OUT_DIR" && pwd) || die "cannot resolve output dir"
 WORK_DIR=$(cd "$WORK_DIR" && pwd) || die "cannot resolve work dir"
@@ -111,9 +132,27 @@ log "downloading ${#PACKAGES[@]} packages with apt-get download (Debian 13 $ARCH
     apt-get download "${PACKAGES[@]}"
 ) || die "apt-get download failed"
 
+stable_server=$(find "$WORK_DIR/debs" -maxdepth 1 -type f -name 'openssh-server_*.deb' | head -n 1)
+[[ -n "$stable_server" ]] || die "stable openssh-server .deb not found after apt-get download"
+DEFAULT_UPSTREAM=$(version_family "$(dpkg-deb -f "$stable_server" Version)")
+
+if [[ "${#BACKPORTS_SPECS[@]}" -gt 0 ]]; then
+    log "downloading ${#BACKPORTS_SPECS[@]} trixie-backports OpenSSH package(s) from deb.debian.org"
+    for spec in "${BACKPORTS_SPECS[@]}"; do
+        IFS='|' read -r local_name remote_name expected_sha <<< "$spec"
+        url="https://deb.debian.org/debian/pool/main/o/openssh/$remote_name"
+        curl -fSL --proto '=https' --proto-redir '=https' \
+            -o "$WORK_DIR/debs/$local_name" "$url" ||
+            die "failed to download $url"
+        actual_sha=$(sha256sum "$WORK_DIR/debs/$local_name" | awk '{print $1}')
+        [[ "$actual_sha" == "$expected_sha" ]] ||
+            die "sha256 mismatch for $local_name: expected $expected_sha, got $actual_sha"
+    done
+fi
+
 count=$(find "$WORK_DIR/debs" -maxdepth 1 -type f -name '*.deb' | wc -l)
-[[ "$count" -eq "${#PACKAGES[@]}" ]] ||
-    die "expected ${#PACKAGES[@]} .deb files, found $count"
+[[ "$count" -eq "$total_packages" ]] ||
+    die "expected $total_packages .deb files, found $count"
 
 BUNDLE_DIR="$WORK_DIR/$BUNDLE_NAME"
 rm -rf "$BUNDLE_DIR"
@@ -129,8 +168,12 @@ built=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     printf 'PWE_SSH_CODENAME=%s\n' "${VERSION_CODENAME:-trixie}"
     printf 'PWE_SSH_ARCH=%s\n' "$ARCH"
     printf 'PWE_SSH_BUILT_UTC=%s\n' "$built"
-    printf 'PWE_SSH_PACKAGE_COUNT=%s\n' "${#PACKAGES[@]}"
+    printf 'PWE_SSH_PACKAGE_COUNT=%s\n' "$total_packages"
     printf 'PWE_SSH_PACKAGES="%s"\n' "${PACKAGES[*]}"
+    printf 'PWE_SSH_DEFAULT_UPSTREAM=%s\n' "$DEFAULT_UPSTREAM"
+    if [[ "${#BACKPORTS_SPECS[@]}" -gt 0 ]]; then
+        printf 'PWE_SSH_BACKPORTS_UPSTREAM=%s\n' "$BACKPORTS_UPSTREAM"
+    fi
 } >"$BUNDLE_DIR/manifest.env"
 
 cat >"$BUNDLE_DIR/README.md" <<EOF
@@ -139,7 +182,11 @@ cat >"$BUNDLE_DIR/README.md" <<EOF
 Built: $built
 
 Includes \`openssh-server\`, \`openssh-client\`, \`openssh-sftp-server\`, and the
-complete dependency closure (${#PACKAGES[@]} \`.deb\` packages) for Debian 13.
+complete dependency closure (${#PACKAGES[@]} stable \`.deb\` packages) for Debian 13,
+plus ${#BACKPORTS_SPECS[@]} trixie-backports OpenSSH packages
+($BACKPORTS_DEB_VERSION) for hosts whose \`openssh-client\` already comes from
+backports. \`install.sh\` selects the OpenSSH variant matching the installed
+\`openssh-client\` (default: stable $DEFAULT_UPSTREAM).
 
 No network access is required to install.
 
@@ -204,4 +251,4 @@ sum=$(awk '{print $1}' "$OUT_DIR/$ZIP_NAME.sha256")
 log "bundle: $OUT_DIR/$ZIP_NAME"
 log "size:   $size bytes"
 log "sha256: $sum"
-log "packages: ${#PACKAGES[@]}"
+log "packages: $total_packages ($DEFAULT_UPSTREAM stable + ${#BACKPORTS_SPECS[@]} backports)"

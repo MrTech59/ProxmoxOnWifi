@@ -123,6 +123,7 @@ write_result() {
         printf 'bundle=%s\n' "$BUNDLE_DIR"
         printf 'log=%s\n' "$LOG_FILE"
         printf 'openssh_server_version=%s\n' "$(dpkg-query -W -f='${Version}' openssh-server 2>/dev/null || true)"
+        printf 'openssh_family=%s\n' "${chosen_family:-}"
         printf 'allow_root_password=%s\n' "$ALLOW_ROOT_PASSWORD"
         printf 'log_dir=%s\n' "$(dirname "$LOG_FILE")"
     } >"$RESULT_FILE" 2>/dev/null || true
@@ -179,26 +180,101 @@ debs=("$BUNDLE_DIR"/debs/*.deb)
 shopt -u nullglob
 [[ "${#debs[@]}" -gt 0 ]] || die "no .deb files found in $BUNDLE_DIR/debs"
 
+version_family() {
+    local base
+    base=${1#*:}
+    printf '%s\n' "${base%-*}"
+}
+
+# Bundle may contain two OpenSSH variants (Debian trixie stable and
+# trixie-backports). Pick the variant matching an installed openssh-client;
+# mixing a backports client with the stable server fails on package conflicts.
+chosen_family=""
+families=()
+for deb in "${debs[@]}"; do
+    pkg=$(dpkg-deb -f "$deb" Package)
+    [[ "$pkg" == openssh-server ]] || continue
+    ver=$(dpkg-deb -f "$deb" Version)
+    fam=$(version_family "$ver")
+    dup=0
+    for existing in "${families[@]}"; do
+        if [[ "$existing" == "$fam" ]]; then dup=1; break; fi
+    done
+    if [[ "$dup" == 0 ]]; then families+=("$fam"); fi
+done
+[[ "${#families[@]}" -gt 0 ]] || die "no bundled openssh-server package found"
+
+inst_client=$(dpkg-query -W -f='${Status}|${Version}' openssh-client 2>/dev/null || true)
+if [[ "$inst_client" == install\ ok\ installed\|* ]]; then
+    inst_client_ver=${inst_client#*|}
+    inst_family=$(version_family "$inst_client_ver")
+    for fam in "${families[@]}"; do
+        if [[ "$fam" == "$inst_family" ]]; then chosen_family=$fam; break; fi
+    done
+    if [[ -z "$chosen_family" ]]; then
+        die "installed openssh-client $inst_client_ver (OpenSSH $inst_family) has no matching bundled openssh-server; bundle provides OpenSSH: ${families[*]}"
+    fi
+    log "installed openssh-client $inst_client_ver; selecting bundled OpenSSH $chosen_family variant"
+else
+    default_family=${PWE_SSH_DEFAULT_UPSTREAM:-${families[0]}}
+    for fam in "${families[@]}"; do
+        if [[ "$fam" == "$default_family" ]]; then chosen_family=$fam; break; fi
+    done
+    if [[ -z "$chosen_family" ]]; then chosen_family=${families[0]}; fi
+    log "openssh-client not installed; selecting bundled OpenSSH $chosen_family variant"
+fi
+
 to_install=()
 skipped=0
+variant_skipped=0
 for deb in "${debs[@]}"; do
     pkg=$(dpkg-deb -f "$deb" Package)
     ver=$(dpkg-deb -f "$deb" Version)
     [[ -n "$pkg" && -n "$ver" ]] || die "cannot read Package/Version from $deb"
     inst=$(dpkg-query -W -f='${Status}|${Version}' "$pkg" 2>/dev/null || true)
+    installed=0
+    instver=""
     if [[ "$inst" == install\ ok\ installed\|* ]]; then
+        installed=1
         instver=${inst#*|}
-        if dpkg --compare-versions "$instver" ge "$ver"; then
-            skipped=$((skipped + 1))
-            continue
-        fi
-        log "upgrade: $pkg $instver -> $ver"
-    else
-        log "install: $pkg $ver"
     fi
-    to_install+=("$deb")
+    case "$pkg" in
+        openssh-client|openssh-server|openssh-sftp-server|openssh-common)
+            fam=$(version_family "$ver")
+            if [[ "$fam" != "$chosen_family" ]]; then
+                variant_skipped=$((variant_skipped + 1))
+                continue
+            fi
+            if [[ "$installed" == 1 && "$instver" == "$ver" ]]; then
+                skipped=$((skipped + 1))
+                continue
+            fi
+            if [[ "$installed" == 1 ]]; then
+                if dpkg --compare-versions "$instver" gt "$ver"; then
+                    log "downgrade: $pkg $instver -> $ver"
+                else
+                    log "upgrade: $pkg $instver -> $ver"
+                fi
+            else
+                log "install: $pkg $ver"
+            fi
+            to_install+=("$deb")
+            ;;
+        *)
+            if [[ "$installed" == 1 ]]; then
+                if dpkg --compare-versions "$instver" ge "$ver"; then
+                    skipped=$((skipped + 1))
+                    continue
+                fi
+                log "upgrade: $pkg $instver -> $ver"
+            else
+                log "install: $pkg $ver"
+            fi
+            to_install+=("$deb")
+            ;;
+    esac
 done
-log "selected ${#to_install[@]} package(s) to unpack/configure; skipped $skipped already installed"
+log "selected ${#to_install[@]} package(s) to unpack/configure; skipped $skipped already installed; ignored $variant_skipped other OpenSSH variant package(s)"
 
 ROOT_CONF=/etc/ssh/sshd_config.d/10-pwe-allow-root-password.conf
 SSH_UNIT=ssh.service
@@ -214,7 +290,7 @@ fi
 
 if [[ "$DRY_RUN" == 1 ]]; then
     if [[ "${#to_install[@]}" -gt 0 ]]; then
-        printf '[dry-run] dpkg --force-confold -i'
+        printf '[dry-run] dpkg --force-confold --force-downgrade -i'
         printf ' %q' "${to_install[@]}"
         printf '\n[dry-run] (one package at a time, then dpkg --configure --pending)\n'
     fi
@@ -244,7 +320,7 @@ if [[ "${#to_install[@]}" -gt 0 ]]; then
     for deb in "${to_install[@]}"; do
         pkg=$(dpkg-deb -f "$deb" Package)
         log "  dpkg -i $pkg"
-        dpkg --force-confold -i "$deb" || log "  note: $pkg deferred to configure --pending"
+        dpkg --force-confold --force-downgrade -i "$deb" || log "  note: $pkg deferred to configure --pending"
     done
     log "completing pending configuration"
     dpkg --configure --pending || die "dpkg --configure failed; see output above"
