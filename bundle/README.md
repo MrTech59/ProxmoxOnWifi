@@ -35,7 +35,10 @@ Select [1/2] (default 1):
 - **Normal Linux distro workflow** — Phase 1 front-door stub only. Selecting
   option 2 or `--target distro` prints a not-implemented message and exits
   non-zero without downloads or filesystem changes. The distro builder lands in
-  a later phase.
+  a later phase. Phase 2 feasibility results and the support matrix (Debian 13
+  / Ubuntu 24.04 / Ubuntu 26.04 compile unpatched; Fedora 45 / Arch 7.3.9 need
+  the `strscpy` compatibility patch and GCC 16+) are in
+  `docs/normal-distro-feasibility.md`.
 
 For automation, pass `--target proxmox|distro` or set `PWE_TARGET`.
 Non-interactive runs without either default to `proxmox` with a notice,

@@ -1,0 +1,50 @@
+--- a/src/shared/linux_osl.c
++++ b/src/shared/linux_osl.c
+@@ -471,7 +471,7 @@
+ 	if (!basename)
+ 		basename = file;
+ 
+-	strncpy(p->file, basename, BCM_MEM_FILENAME_LEN);
++	strscpy(p->file, basename, BCM_MEM_FILENAME_LEN);
+ 	p->file[BCM_MEM_FILENAME_LEN - 1] = '\0';
+ 
+ 	if (osh) {
+@@ -860,7 +860,8 @@
+ char*
+ osl_strncpy(char *d, const char *s, uint n)
+ {
+-	return (strncpy(d, s, n));
++	(void)strscpy(d, s, n);
++	return d;
+ }
+ 
+ char*
+--- a/src/wl/sys/wl_linux.c
++++ b/src/wl/sys/wl_linux.c
+@@ -1335,7 +1335,7 @@
+ 	bzero(dev, sizeof(struct net_device));
+ 	ether_setup(dev);
+ 
+-	strncpy(dev->name, intf_name, IFNAMSIZ-1);
++	strscpy(dev->name, intf_name, IFNAMSIZ);
+ 	dev->name[IFNAMSIZ-1] = '\0';
+ 
+ 	priv_link = MALLOC(wl->osh, sizeof(priv_link_t));
+@@ -1555,7 +1555,7 @@
+ #endif
+ 	bzero(info, sizeof(struct ethtool_drvinfo));
+ 	snprintf(info->driver, sizeof(info->driver), "wl%d", wl->pub->unit);
+-	strncpy(info->version, EPI_VERSION_STR, sizeof(info->version));
++	strscpy(info->version, EPI_VERSION_STR, sizeof(info->version));
+ 	info->version[(sizeof(info->version))-1] = '\0';
+ }
+ 
+@@ -3046,7 +3046,7 @@
+ 	}
+ 
+ 	ASSERT(strlen(wlif->name) > 0);
+-	strncpy(wlif->dev->name, wlif->name, strlen(wlif->name));
++	strscpy(wlif->dev->name, wlif->name, IFNAMSIZ);
+ 
+ 	wl->monitor_dev = dev;
+ 	if (wl->monitor_type == 1)
